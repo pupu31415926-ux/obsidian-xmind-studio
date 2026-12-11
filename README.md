@@ -7,7 +7,7 @@ Open, edit and embed `.xmind` mind maps right inside Obsidian. Files stay real X
 [中文说明](#中文说明)
 
 
-![Mind map](images/map-classic.png)
+![Mind map](images/map-classi.png)
 
 ## Features
 
@@ -30,7 +30,7 @@ Open, edit and embed `.xmind` mind maps right inside Obsidian. Files stay real X
 - Map options: background color, dot grid that moves with the canvas, **compact layout** (branches tuck into free space next to their neighbours) and **equal sibling widths**; a topic's siblings can also be given the same width once from its menu.
 - Format panel per topic (drag its left edge to make it wider): text alignment (left / center / right), shape, fill, border, font size, bold / italic / strikethrough, text color, branch line style, color and width.
 
-![Org chart](images/org-dark.png)
+![Org chart](images/org-dar.png)
 
 ### Inside your vault
 - Embed a map in any note with `![[map.xmind]]` (or `![[map.xmind#Sheet 2]]`); it updates when the map changes and opens on click.
@@ -44,7 +44,7 @@ Open, edit and embed `.xmind` mind maps right inside Obsidian. Files stay real X
 ### Mouse controls
 By default, **right-drag moves the canvas** and **left-drag on blank space box-selects** topics; a right click without moving opens the context menu. The middle button and the scroll wheel always move the canvas, `Mod`+scroll zooms. Prefer the other way round? In settings, switch **Mouse controls** to "Left-drag moves the canvas, Shift+left-drag box-selects".
 
-![Logic chart](images/logic-business.png)
+![Logic chart](images/logic-busines.png)
 
 ## Shortcuts
 
