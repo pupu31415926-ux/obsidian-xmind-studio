@@ -6,6 +6,7 @@ Open, edit and embed `.xmind` mind maps right inside Obsidian. Files stay real X
 
 [中文说明](#中文说明)
 
+
 ![Mind map](images/map-classic.png)
 
 ## Features
