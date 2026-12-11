@@ -1,0 +1,55 @@
+import asyncio, base64
+from playwright.async_api import async_playwright
+OUT="/home/claude/xmind-studio/test/out"
+# small 2:1 PNG
+import zlib, struct
+def png(w,h):
+    raw=b''.join(b'\x00'+b''.join(bytes([(x*255)//w,120,200]) for x in range(w)) for y in range(h))
+    def ch(t,d): return struct.pack('>I',len(d))+t+d+struct.pack('>I',zlib.crc32(t+d)&0xffffffff)
+    return b'\x89PNG\r\n\x1a\n'+ch(b'IHDR',struct.pack('>IIBBBBB',w,h,8,2,0,0,0))+ch(b'IDAT',zlib.compress(raw))+ch(b'IEND',b'')
+B64=base64.b64encode(png(400,200)).decode()
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        pg = await b.new_page(viewport={"width":1400,"height":860})
+        logs=[]; pg.on("pageerror", lambda e: logs.append(str(e)))
+        await pg.goto(f"file://{OUT}/index.html"); await pg.wait_for_function("window.ready")
+        await pg.evaluate("ed.loadWorkbook(sample('classic'))"); await pg.wait_for_timeout(400)
+        J=pg.evaluate
+        def ok(n,c): print(("PASS " if c else "FAIL ")+n)
+        tid = await J("ed.sheet.rootTopic.children.attached[0].id")
+        await J(f"(async()=>{{const bin=atob('{B64}');const u=new Uint8Array(bin.length);for(let i=0;i<bin.length;i++)u[i]=bin.charCodeAt(i);await ed.insertImageBytes('{tid}',u,'p.png');ed.select('{tid}')}})()")
+        await pg.wait_for_timeout(500)
+        ok("image inserted 240x120", await J(f"JSON.stringify([ed.index().topic('{tid}').image.width, ed.index().topic('{tid}').image.height])")=="[240,120]")
+        g = await J("(()=>{const r=document.querySelector('.xs-img-grip').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()")
+        await pg.mouse.move(*g); await pg.mouse.down(); await pg.mouse.move(g[0]+60,g[1]+10, steps=6)
+        await pg.screenshot(path=f"{OUT}/v5-img.png")
+        await pg.mouse.up()
+        w,h = await J(f"[ed.index().topic('{tid}').image.width, ed.index().topic('{tid}').image.height]")
+        k = await J("ed.view.k")
+        ok(f"drag corner enlarges keeping ratio: {w}x{h}", w > 240 and abs(h - w/2) <= 1)
+        await J("ed.undo()")
+        ok("undo image resize", await J(f"ed.index().topic('{tid}').image.width")==240)
+        await J("ed.redo()"); await pg.wait_for_timeout(300)
+        g = await J("(()=>{const r=document.querySelector('.xs-img-grip').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()")
+        await pg.mouse.dblclick(*g); await pg.wait_for_timeout(300)
+        ok("double-click resets", await J(f"ed.index().topic('{tid}').image.width")==240)
+        # sheet tab drag
+        await J("ed.addSheet(); ed.addSheet(); ed.switchSheet(0)")
+        titles = await J("ed.wb.sheets.map(s=>s.title)")
+        tabs = await J("[...document.querySelectorAll('.xs-sheet-tab')].map(t=>{const r=t.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2,r.width]})")
+        await pg.mouse.move(tabs[0][0],tabs[0][1]); await pg.mouse.down()
+        await pg.mouse.move(tabs[2][0]+10, tabs[0][1], steps=10)
+        await pg.screenshot(path=f"{OUT}/v5-tabs.png", clip={"x":0,"y":800,"width":700,"height":60})
+        await pg.mouse.up()
+        t2 = await J("ed.wb.sheets.map(s=>s.title)")
+        ok(f"tab drag reorders {titles} -> {t2}", t2 == [titles[1],titles[2],titles[0]])
+        ok("active sheet follows the moved tab", await J("ed.sheetIdx")==2 and await J("document.querySelector('.xs-sheet-tab.is-active').textContent")==titles[0])
+        await J("ed.undo()")
+        ok("undo reorder", await J("ed.wb.sheets.map(s=>s.title)")==titles)
+        tabs = await J("[...document.querySelectorAll('.xs-sheet-tab')].map(t=>{const r=t.getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})")
+        await pg.mouse.click(tabs[1][0],tabs[1][1])
+        ok("plain click still switches", await J("ed.sheetIdx")==1)
+        print(logs)
+        await b.close()
+asyncio.run(main())

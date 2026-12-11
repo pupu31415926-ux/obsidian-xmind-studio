@@ -1,0 +1,1117 @@
+/* ============ XMind Studio ============ */
+
+.workspace-leaf-content[data-type="xmind-studio-view"] .view-content {
+	padding: 0;
+	overflow: hidden;
+}
+
+.xs-editor {
+	--xs-accent: var(--interactive-accent);
+	--xs-ease: cubic-bezier(0.22, 0.8, 0.24, 1);
+	--xs-island-bg: var(--background-primary);
+	--xs-island-border: color-mix(in srgb, var(--background-modifier-border) 80%, transparent);
+	--xs-island-shadow: 0 6px 24px rgba(15, 23, 42, 0.08), 0 1px 3px rgba(15, 23, 42, 0.08);
+	display: flex;
+	flex-direction: column;
+	height: 100%;
+	min-height: 0;
+}
+
+.xs-editor.is-hidden {
+	display: none;
+}
+
+/* ---------- floating toolbar & zoom bar ---------- */
+
+.xs-toolbar,
+.xs-zoombar {
+	position: absolute;
+	z-index: 8;
+	display: flex;
+	align-items: center;
+	gap: 2px;
+	padding: 4px;
+	border-radius: 12px;
+	background: var(--xs-island-bg);
+	border: 1px solid var(--xs-island-border);
+	box-shadow: var(--xs-island-shadow);
+	user-select: none;
+	-webkit-user-select: none;
+	animation: xs-island-in 0.35s var(--xs-ease) both;
+}
+
+.xs-toolbar {
+	top: 12px;
+	left: 50%;
+	transform: translateX(-50%);
+	max-width: calc(100% - 24px);
+	overflow-x: auto;
+	scrollbar-width: none;
+}
+
+.xs-toolbar::-webkit-scrollbar {
+	display: none;
+}
+
+.xs-zoombar {
+	right: 12px;
+	bottom: 12px;
+	animation-delay: 0.05s;
+}
+
+@keyframes xs-island-in {
+	from {
+		opacity: 0;
+		translate: 0 -6px;
+	}
+	to {
+		opacity: 1;
+		translate: 0 0;
+	}
+}
+
+.xs-tool-group {
+	display: flex;
+	align-items: center;
+	gap: 1px;
+	padding: 0 4px;
+	position: relative;
+	flex-shrink: 0;
+}
+
+.xs-tool-group + .xs-tool-group::before {
+	content: "";
+	position: absolute;
+	left: -1px;
+	top: 6px;
+	bottom: 6px;
+	width: 1px;
+	background: var(--background-modifier-border);
+}
+
+.xs-tool {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 30px;
+	height: 30px;
+	border-radius: 8px;
+	cursor: pointer;
+	color: var(--icon-color);
+	transition: background-color 0.15s ease, color 0.15s ease, transform 0.12s var(--xs-ease), opacity 0.2s ease;
+}
+
+.xs-tool:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.xs-tool:active {
+	transform: scale(0.9);
+}
+
+.xs-tool svg {
+	width: 17px;
+	height: 17px;
+}
+
+.xs-tool.is-disabled {
+	opacity: 0.3;
+	pointer-events: none;
+}
+
+.xs-tool.is-active {
+	background: color-mix(in srgb, var(--xs-accent) 14%, transparent);
+	color: var(--xs-accent);
+}
+
+.xs-zoom-label {
+	min-width: 48px;
+	text-align: center;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	cursor: pointer;
+	font-variant-numeric: tabular-nums;
+	border-radius: 6px;
+	padding: 4px 0;
+	transition: background-color 0.15s ease;
+}
+
+.xs-zoom-label:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.xs-zoom-label.is-editing {
+	padding: 0;
+	background: none;
+}
+
+.xs-zoom-input,
+.xs-zoom-input:focus {
+	width: 52px;
+	height: 26px;
+	padding: 0 4px;
+	text-align: center;
+	font-size: var(--font-ui-smaller);
+	font-variant-numeric: tabular-nums;
+	border-radius: 6px;
+	border: 1px solid var(--interactive-accent);
+	box-shadow: 0 0 0 2px color-mix(in srgb, var(--interactive-accent) 25%, transparent);
+	background: var(--background-primary);
+}
+
+.xs-zoom-sep {
+	width: 1px;
+	height: 18px;
+	margin: 0 3px;
+	background: var(--background-modifier-border);
+}
+
+/* ---------- canvas ---------- */
+
+.xs-body {
+	display: flex;
+	flex: 1;
+	min-height: 0;
+	position: relative;
+}
+
+.xs-canvas {
+	flex: 1;
+	min-width: 0;
+	position: relative;
+	overflow: hidden;
+	background-color: var(--xs-map-bg, var(--background-primary));
+	color: #0f172a;
+	outline: none;
+	touch-action: none;
+	user-select: none;
+	-webkit-user-select: none;
+	transition: background-color 0.35s ease;
+}
+
+.xs-grid {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	background-image: radial-gradient(circle, rgba(15, 23, 42, 0.22) 1.1px, transparent 1.4px);
+	background-size: 24px 24px;
+}
+
+.xs-dark-map .xs-grid {
+	background-image: radial-gradient(circle, rgba(255, 255, 255, 0.16) 1.1px, transparent 1.4px);
+}
+
+.xs-canvas.is-panning {
+	cursor: grabbing;
+}
+
+.xs-canvas.is-linking,
+.xs-canvas.is-linking .xs-topic {
+	cursor: crosshair;
+}
+
+.xs-canvas.is-dragging,
+.xs-canvas.is-dragging .xs-topic {
+	cursor: grabbing;
+}
+
+.xs-canvas.is-resizing,
+.xs-canvas.is-resizing * {
+	cursor: ew-resize !important;
+}
+
+.xs-svg {
+	position: relative;
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+/* ---------- topics ---------- */
+
+.xs-topic {
+	cursor: default;
+}
+
+.xs-topic text {
+	white-space: pre;
+}
+
+/* no font hinting: glyphs then scale smoothly instead of snapping while zooming */
+.xs-svg text {
+	text-rendering: geometricPrecision;
+}
+
+.xs-topic-shape {
+	transition: fill 0.3s ease, stroke 0.3s ease;
+}
+
+.xs-topic-shadow {
+	pointer-events: none;
+}
+
+.xs-hover-ring {
+	fill: none;
+	stroke: var(--xs-accent);
+	stroke-width: 1.5;
+	stroke-opacity: 0;
+	pointer-events: none;
+	transition: stroke-opacity 0.18s ease;
+}
+
+.xs-topic:hover .xs-hover-ring {
+	stroke-opacity: 0.4;
+}
+
+.xs-topic.is-selected .xs-hover-ring,
+.xs-canvas.is-dragging .xs-hover-ring,
+.xs-canvas.is-panning .xs-hover-ring {
+	stroke-opacity: 0;
+}
+
+.xs-topic.is-drag-source {
+	opacity: 0.35;
+	transition: opacity 0.15s ease;
+}
+
+.xs-topic.is-editing .xs-topic-shape {
+	transition: none;
+}
+
+.xs-toggle {
+	opacity: 0;
+	cursor: pointer;
+	transition: opacity 0.18s ease;
+}
+
+.xs-toggle-inner {
+	transition: transform 0.15s var(--xs-ease);
+	transform-box: fill-box;
+	transform-origin: center;
+}
+
+.xs-toggle:hover .xs-toggle-inner {
+	transform: scale(1.18);
+}
+
+.xs-topic:hover .xs-toggle,
+.xs-topic.is-selected .xs-toggle,
+.xs-toggle.is-collapsed {
+	opacity: 1;
+}
+
+.xs-icon {
+	cursor: pointer;
+}
+
+.xs-icon-bg {
+	fill: currentColor;
+	fill-opacity: 0;
+	transition: fill-opacity 0.15s ease;
+}
+
+.xs-icon:hover .xs-icon-bg {
+	fill-opacity: 0.12;
+}
+
+/* ---------- selection layer ---------- */
+
+.xs-sel {
+	pointer-events: none;
+	animation: xs-sel-in 0.18s var(--xs-ease);
+}
+
+@keyframes xs-sel-in {
+	from {
+		opacity: 0;
+	}
+	to {
+		opacity: 1;
+	}
+}
+
+.xs-sel-ring {
+	fill: none;
+	stroke: var(--xs-accent);
+	stroke-width: 2;
+}
+
+.xs-sel-glow {
+	fill: none;
+	stroke: var(--xs-accent);
+	stroke-width: 5;
+	stroke-opacity: 0.16;
+}
+
+.xs-sel.is-editing .xs-sel-ring {
+	stroke-width: 2.4;
+}
+
+.xs-resize {
+	cursor: ew-resize;
+	animation: xs-sel-in 0.22s var(--xs-ease);
+}
+
+.xs-resize-grip {
+	fill: var(--background-primary);
+	stroke: var(--xs-accent);
+	stroke-width: 1.5;
+	transition: fill 0.15s ease;
+}
+
+.xs-resize:hover .xs-resize-grip,
+.xs-canvas.is-resizing .xs-resize-grip,
+.xs-resize.is-fixed .xs-resize-grip {
+	fill: var(--xs-accent);
+}
+
+.xs-cp-line {
+	stroke: var(--xs-accent);
+	stroke-width: 1;
+	stroke-dasharray: 3 3;
+	fill: none;
+	pointer-events: none;
+}
+
+.xs-cp {
+	fill: var(--background-primary);
+	stroke: var(--xs-accent);
+	stroke-width: 2;
+	cursor: move;
+	transition: r 0.12s ease;
+}
+
+.xs-cp:hover {
+	r: 8px;
+}
+
+/* ---------- relationships, boundaries, summaries ---------- */
+
+.xs-relationship,
+.xs-summary {
+	cursor: pointer;
+}
+
+.xs-relationship .xs-rel-line,
+.xs-summary .xs-summary-line,
+.xs-boundary .xs-boundary-shape {
+	transition: stroke 0.15s ease, stroke-width 0.15s ease;
+}
+
+.xs-relationship:hover .xs-rel-line,
+.xs-summary:hover .xs-summary-line {
+	stroke-width: 2.6;
+}
+
+.xs-relationship.is-selected .xs-rel-line,
+.xs-summary.is-selected .xs-summary-line,
+.xs-boundary.is-selected .xs-boundary-shape {
+	stroke: var(--xs-accent);
+	stroke-width: 2.4;
+}
+
+.xs-relationship.is-selected .xs-rel-arrow {
+	fill: var(--xs-accent);
+}
+
+.xs-boundary-shape {
+	pointer-events: none;
+}
+
+.xs-boundary-hit,
+.xs-boundary-title {
+	cursor: pointer;
+	pointer-events: stroke;
+}
+
+.xs-boundary-title {
+	pointer-events: all;
+}
+
+.xs-boundary:hover .xs-boundary-shape {
+	stroke-width: 2.2;
+}
+
+/* ---------- drag & drop ---------- */
+
+.xs-marquee {
+	fill: var(--xs-accent);
+	fill-opacity: 0.07;
+	stroke: var(--xs-accent);
+	stroke-width: 1;
+	vector-effect: non-scaling-stroke;
+}
+
+.xs-drag-clone {
+	opacity: 0.8;
+	pointer-events: none;
+}
+
+.xs-drag-count-bg {
+	fill: var(--xs-accent);
+}
+
+.xs-drag-count {
+	fill: var(--text-on-accent);
+}
+
+.xs-drag-ghost {
+	fill: var(--xs-accent);
+	fill-opacity: 0.15;
+	stroke: var(--xs-accent);
+	stroke-dasharray: 5 3;
+	stroke-width: 1.5;
+	pointer-events: none;
+}
+
+.xs-drop-target {
+	fill: var(--xs-accent);
+	fill-opacity: 0.08;
+	stroke: var(--xs-accent);
+	stroke-width: 2.5;
+	stroke-dasharray: 6 4;
+	pointer-events: none;
+	animation: xs-dash 0.8s linear infinite;
+}
+
+@keyframes xs-dash {
+	to {
+		stroke-dashoffset: -20;
+	}
+}
+
+.xs-drop-line {
+	stroke: var(--xs-accent);
+	stroke-width: 3.5;
+	stroke-linecap: round;
+	fill: none;
+	pointer-events: none;
+}
+
+.xs-drop-dot {
+	fill: var(--background-primary);
+	stroke: var(--xs-accent);
+	stroke-width: 2.5;
+}
+
+/* ---------- inline editor ---------- */
+
+.xs-overlay {
+	position: absolute;
+	inset: 0;
+	pointer-events: none;
+	z-index: 5;
+}
+
+.xs-inline-editor,
+.xs-inline-editor:focus,
+.xs-inline-editor:hover {
+	position: absolute;
+	left: var(--xs-ed-left);
+	top: var(--xs-ed-top);
+	width: var(--xs-ed-width);
+	height: var(--xs-ed-height);
+	min-width: 1.5em;
+	margin: 0;
+	padding: 0;
+	font: var(--xs-ed-font);
+	line-height: var(--xs-ed-line);
+	color: var(--xs-ed-color);
+	caret-color: var(--xs-ed-color);
+	text-decoration: var(--xs-ed-decoration);
+	background: transparent;
+	border: none;
+	border-radius: 0;
+	box-shadow: none;
+	outline: none;
+	resize: none;
+	overflow: hidden;
+	text-align: var(--xs-ed-align, center);
+	white-space: pre-wrap;
+	overflow-wrap: anywhere;
+	pointer-events: auto;
+	box-sizing: content-box;
+}
+
+/* ---------- hint bubble ---------- */
+
+.xs-hint {
+	position: absolute;
+	left: 50%;
+	bottom: 18px;
+	transform: translate(-50%, 8px);
+	padding: 7px 14px;
+	border-radius: 999px;
+	background: var(--xs-island-bg);
+	border: 1px solid var(--xs-island-border);
+	box-shadow: var(--xs-island-shadow);
+	font-size: var(--font-ui-small);
+	color: var(--text-normal);
+	white-space: nowrap;
+	opacity: 0;
+	visibility: hidden;
+	pointer-events: none;
+	z-index: 9;
+	transition: opacity 0.2s ease, transform 0.25s var(--xs-ease), visibility 0.2s;
+}
+
+.xs-hint.is-visible {
+	opacity: 1;
+	visibility: visible;
+	transform: translate(-50%, 0);
+}
+
+/* ---------- format panel ---------- */
+
+.xs-panel {
+	--xs-panel-width: 280px;
+	position: relative;
+	width: var(--xs-panel-width);
+	flex-shrink: 0;
+	border-left: 1px solid var(--background-modifier-border);
+	background: var(--background-primary);
+	overflow: hidden;
+	transition: width 0.28s var(--xs-ease), opacity 0.22s ease, border-color 0.2s;
+}
+
+.xs-panel.is-resizing,
+.xs-panel.no-anim {
+	transition: none;
+}
+
+.xs-panel.is-hidden {
+	width: 0;
+	opacity: 0;
+	border-left-color: transparent;
+}
+
+.xs-panel-inner {
+	width: var(--xs-panel-width);
+	height: 100%;
+	box-sizing: border-box;
+	overflow-y: auto;
+	padding: 8px 14px 28px;
+	font-size: var(--font-ui-small);
+	animation: xs-fade-up 0.22s var(--xs-ease);
+}
+
+@keyframes xs-fade-up {
+	from {
+		opacity: 0.4;
+		transform: translateY(4px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+.xs-panel-resizer {
+	position: absolute;
+	left: -3px;
+	top: 0;
+	bottom: 0;
+	width: 7px;
+	cursor: col-resize;
+	z-index: 2;
+}
+
+.xs-panel-resizer::after {
+	content: "";
+	position: absolute;
+	left: 3px;
+	top: 0;
+	bottom: 0;
+	width: 2px;
+	background: var(--xs-accent);
+	opacity: 0;
+	transition: opacity 0.15s ease;
+}
+
+.xs-panel-resizer:hover::after,
+.xs-panel.is-resizing .xs-panel-resizer::after {
+	opacity: 1;
+}
+
+.xs-panel-tabs {
+	position: sticky;
+	top: 0;
+	z-index: 1;
+	display: flex;
+	gap: 4px;
+	margin: 2px 0 8px;
+	padding: 3px;
+	border-radius: 10px;
+	background: var(--background-secondary);
+}
+
+.xs-panel-tab {
+	flex: 1;
+	text-align: center;
+	padding: 5px 0;
+	border-radius: 7px;
+	cursor: pointer;
+	color: var(--text-muted);
+	transition: background-color 0.18s ease, color 0.18s ease, box-shadow 0.18s ease;
+}
+
+.xs-panel-tab:hover {
+	color: var(--text-normal);
+}
+
+.xs-panel-tab.is-active {
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-weight: 600;
+	box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.xs-panel-note {
+	color: var(--text-muted);
+	margin-bottom: 6px;
+}
+
+.xs-panel-hint {
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+	line-height: 1.4;
+}
+
+.xs-panel-section {
+	padding: 10px 0 12px;
+	border-bottom: 1px solid var(--background-modifier-border);
+	display: flex;
+	flex-direction: column;
+	gap: 7px;
+}
+
+.xs-panel-section:last-child {
+	border-bottom: none;
+}
+
+.xs-panel-heading {
+	font-weight: 600;
+	color: var(--text-normal);
+	font-size: var(--font-ui-smaller);
+	text-transform: uppercase;
+	letter-spacing: 0.04em;
+	opacity: 0.85;
+}
+
+.xs-panel-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	min-height: 28px;
+}
+
+.xs-panel-label {
+	width: 86px;
+	flex-shrink: 0;
+	color: var(--text-muted);
+	line-height: 1.25;
+	overflow-wrap: anywhere;
+	hyphens: auto;
+}
+
+.xs-panel-control {
+	flex: 1;
+	display: flex;
+	align-items: center;
+	gap: 4px;
+	min-width: 0;
+}
+
+.xs-select {
+	width: 100%;
+	font-size: var(--font-ui-small);
+}
+
+.xs-input,
+.xs-textarea,
+.xs-modal-input {
+	width: 100%;
+	font-size: var(--font-ui-small);
+}
+
+.xs-width-input {
+	width: 72px;
+	flex: 0 0 auto;
+}
+
+.xs-unit {
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+	margin-right: auto;
+}
+
+.xs-auto-btn.is-active {
+	background: var(--xs-accent);
+	color: var(--text-on-accent);
+}
+
+.xs-modal-input {
+	font-size: var(--font-ui-medium);
+}
+
+.xs-textarea {
+	min-height: 110px;
+	resize: vertical;
+}
+
+.xs-color {
+	display: flex;
+	align-items: center;
+	gap: 4px;
+}
+
+.xs-color-input {
+	width: 34px;
+	height: 24px;
+	padding: 0;
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 6px;
+	background: none;
+	cursor: pointer;
+	transition: transform 0.12s var(--xs-ease);
+}
+
+.xs-color-input:hover {
+	transform: scale(1.08);
+}
+
+.xs-color.is-none .xs-color-input {
+	opacity: 0.4;
+}
+
+.xs-mini-btn,
+.xs-toggle-btn {
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	width: 26px;
+	height: 26px;
+	border-radius: 6px;
+	cursor: pointer;
+	transition: background-color 0.15s ease, color 0.15s ease;
+}
+
+.xs-mini-btn svg,
+.xs-toggle-btn svg {
+	width: 15px;
+	height: 15px;
+}
+
+.xs-toggle-btn.is-active {
+	background: var(--xs-accent);
+	color: var(--text-on-accent);
+}
+
+.xs-btn-row {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 6px;
+}
+
+.xs-btn {
+	font-size: var(--font-ui-smaller);
+	padding: 4px 10px;
+	height: auto;
+	transition: background-color 0.15s ease, transform 0.12s var(--xs-ease);
+}
+
+.xs-btn:active {
+	transform: scale(0.96);
+}
+
+.xs-range {
+	width: 100%;
+}
+
+.xs-theme-grid {
+	display: grid;
+	grid-template-columns: repeat(auto-fill, minmax(112px, 1fr));
+	gap: 8px;
+}
+
+.xs-theme-card {
+	border: 2px solid var(--background-modifier-border);
+	border-radius: 10px;
+	overflow: hidden;
+	cursor: pointer;
+	transition: border-color 0.15s ease, transform 0.18s var(--xs-ease), box-shadow 0.18s ease;
+}
+
+.xs-theme-card:hover {
+	transform: translateY(-2px);
+	box-shadow: 0 6px 16px rgba(15, 23, 42, 0.12);
+}
+
+.xs-theme-card.is-active {
+	border-color: var(--xs-accent);
+}
+
+.xs-theme-preview {
+	display: block;
+	width: 100%;
+	height: auto;
+}
+
+.xs-theme-name {
+	text-align: center;
+	padding: 3px 0 4px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+}
+
+.xs-marker-row {
+	display: flex;
+	flex-direction: column;
+	gap: 3px;
+}
+
+.xs-marker-group-name {
+	color: var(--text-faint);
+	font-size: var(--font-ui-smaller);
+}
+
+.xs-marker-grid {
+	display: flex;
+	flex-wrap: wrap;
+	gap: 3px;
+}
+
+.xs-marker-btn {
+	display: flex;
+	padding: 3px;
+	border-radius: 7px;
+	border: 1px solid transparent;
+	cursor: pointer;
+	transition: background-color 0.15s ease, transform 0.12s var(--xs-ease);
+}
+
+.xs-marker-btn:hover {
+	background: var(--background-modifier-hover);
+	transform: scale(1.12);
+}
+
+.xs-marker-btn.is-active {
+	border-color: var(--xs-accent);
+	background: color-mix(in srgb, var(--xs-accent) 12%, transparent);
+}
+
+.xs-shortcuts {
+	display: flex;
+	flex-direction: column;
+	gap: 5px;
+}
+
+.xs-shortcut {
+	display: flex;
+	justify-content: space-between;
+	gap: 8px;
+	color: var(--text-muted);
+}
+
+.xs-shortcut kbd {
+	font-size: var(--font-ui-smaller);
+	white-space: nowrap;
+}
+
+/* ---------- sheet bar ---------- */
+
+.xs-sheetbar {
+	display: flex;
+	align-items: center;
+	gap: 3px;
+	padding: 4px 8px;
+	border-top: 1px solid var(--background-modifier-border);
+	background: var(--background-secondary);
+	overflow-x: auto;
+	flex-shrink: 0;
+}
+
+.xs-sheet-tab {
+	padding: 4px 12px;
+	border-radius: 7px;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-muted);
+	cursor: pointer;
+	white-space: nowrap;
+	transition: background-color 0.15s ease, color 0.15s ease, box-shadow 0.15s ease;
+}
+
+.xs-sheet-tab:hover {
+	background: var(--background-modifier-hover);
+	color: var(--text-normal);
+}
+
+.xs-sheet-tab.is-active {
+	background: var(--background-primary);
+	color: var(--text-normal);
+	font-weight: 600;
+	box-shadow: 0 1px 3px rgba(15, 23, 42, 0.12);
+}
+
+.xs-sheet-add {
+	width: 26px;
+	height: 26px;
+	border-radius: 7px;
+	display: flex;
+	align-items: center;
+	justify-content: center;
+	cursor: pointer;
+}
+
+/* ---------- misc ---------- */
+
+.xs-error {
+	padding: 24px;
+}
+
+.xs-hidden-input {
+	display: none;
+}
+
+.xs-note-modal .xs-note-textarea {
+	width: 100%;
+	min-height: 260px;
+	resize: vertical;
+	font-family: var(--font-text);
+	font-size: var(--font-text-size);
+}
+
+/* ---------- embeds ---------- */
+
+.xs-embed {
+	position: relative;
+	height: var(--xs-embed-height, 420px);
+	background: var(--xs-map-bg, var(--background-primary));
+	border: 1px solid var(--background-modifier-border);
+	border-radius: 10px;
+	overflow: hidden;
+	cursor: pointer;
+	transition: box-shadow 0.2s ease, border-color 0.2s ease;
+}
+
+.xs-embed:hover {
+	border-color: var(--xs-accent, var(--interactive-accent));
+	box-shadow: 0 4px 18px rgba(15, 23, 42, 0.1);
+}
+
+.xs-embed-svg {
+	display: block;
+	width: 100%;
+	height: 100%;
+}
+
+.xs-embed-bar {
+	position: absolute;
+	left: 8px;
+	bottom: 8px;
+	padding: 3px 10px;
+	border-radius: 999px;
+	background: var(--background-primary);
+	border: 1px solid var(--background-modifier-border);
+	color: var(--text-muted);
+	font-size: var(--font-ui-smaller);
+	opacity: 0.9;
+}
+
+.xs-embed-error {
+	padding: 12px;
+	color: var(--text-error);
+}
+
+.is-phone .xs-panel {
+	position: absolute;
+	right: 0;
+	top: 0;
+	bottom: 0;
+	z-index: 10;
+	box-shadow: var(--shadow-l);
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.xs-editor *,
+	.xs-editor *::before,
+	.xs-editor *::after {
+		animation-duration: 0.01ms !important;
+		transition-duration: 0.01ms !important;
+	}
+}
+
+/* animated groups scale around their own top-left; the editor computes the offsets */
+.xs-content g[data-key],
+.xs-exit-layer g[data-key],
+.xs-selection-layer g[data-key] {
+	transform-box: view-box;
+	transform-origin: 0 0;
+}
+
+.xs-canvas.is-selecting {
+	cursor: crosshair;
+}
+
+.xs-switch-row .xs-switch-label {
+	flex: 1;
+	width: auto;
+	color: var(--text-normal);
+}
+
+.xs-switch-row .checkbox-container {
+	flex-shrink: 0;
+}
+
+/* ---------- image resizing ---------- */
+
+.xs-img-handle-group {
+	animation: xs-sel-in 0.18s var(--xs-ease);
+}
+
+.xs-img-frame {
+	fill: none;
+	stroke: var(--xs-accent);
+	stroke-width: 1.2;
+	stroke-dasharray: 4 3;
+	pointer-events: none;
+	vector-effect: non-scaling-stroke;
+}
+
+.xs-img-resize {
+	cursor: nwse-resize;
+}
+
+.xs-img-grip {
+	fill: var(--background-primary);
+	stroke: var(--xs-accent);
+	stroke-width: 1.8;
+	transition: fill 0.15s ease;
+}
+
+.xs-img-resize:hover .xs-img-grip,
+.xs-canvas.is-resizing-image .xs-img-grip {
+	fill: var(--xs-accent);
+}
+
+.xs-canvas.is-resizing-image,
+.xs-canvas.is-resizing-image * {
+	cursor: nwse-resize !important;
+}
+
+/* ---------- sheet tab reordering ---------- */
+
+.xs-sheetbar.is-reordering .xs-sheet-tab {
+	transition: transform 0.18s var(--xs-ease);
+}
+
+.xs-sheetbar.is-reordering .xs-sheet-tab.is-dragging {
+	transition: none;
+	position: relative;
+	z-index: 2;
+	cursor: grabbing;
+	background: var(--background-primary);
+	box-shadow: 0 4px 14px rgba(15, 23, 42, 0.18);
+}

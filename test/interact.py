@@ -1,0 +1,135 @@
+import asyncio, json
+from playwright.async_api import async_playwright
+OUT="/home/claude/xmind-studio/test/out"
+async def main():
+    async with async_playwright() as p:
+        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        pg = await b.new_page(viewport={"width":1400,"height":820})
+        logs=[]
+        pg.on("console", lambda m: logs.append(m.type+": "+m.text))
+        pg.on("pageerror", lambda e: logs.append("PAGEERROR: "+str(e)))
+        await pg.goto(f"file://{OUT}/index.html")
+        await pg.wait_for_function("window.ready")
+        await pg.evaluate("ed.loadWorkbook(sample('classic'))")
+        await pg.wait_for_timeout(100)
+        J = lambda expr: pg.evaluate(expr)
+        rootId = await J("ed.sheet.rootTopic.id")
+        async def center(id):
+            await pg.wait_for_timeout(330)
+            return await J(f"(()=>{{const r=document.querySelector('[data-id=\"{id}\"]').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]}})()")
+        def ok(name, cond): print(("PASS " if cond else "FAIL ")+name)
+        # select root, Tab, type
+        x,y = await center(rootId)
+        await pg.mouse.click(x,y)
+        ok("root selected", await J("ed.sel.has(ed.sheet.rootTopic.id)"))
+        n0 = await J("ed.sheet.rootTopic.children.attached.length")
+        await pg.keyboard.press("Tab")
+        ok("editor opened", await J("!!document.querySelector('.xs-inline-editor')"))
+        await pg.keyboard.type("新主题ABC")
+        await pg.screenshot(path=f"{OUT}/edit.png")
+        await pg.keyboard.press("Enter")
+        last = await J("ed.sheet.rootTopic.children.attached.slice(-1)[0].title")
+        ok("child added w/ title "+last, last=="新主题ABC" and await J("ed.sheet.rootTopic.children.attached.length")==n0+1)
+        # Enter -> sibling then Escape
+        await pg.keyboard.press("Enter")
+        await pg.keyboard.press("Escape")
+        ok("sibling added", await J("ed.sheet.rootTopic.children.attached.length")==n0+2)
+        # typing replaces
+        await pg.keyboard.type("Z")
+        await pg.keyboard.press("Enter")
+        ok("type-to-replace", await J("ed.sheet.rootTopic.children.attached.slice(-1)[0].title")=="Z")
+        # delete & undo
+        await pg.keyboard.press("Delete")
+        ok("deleted", await J("ed.sheet.rootTopic.children.attached.length")==n0+1)
+        await pg.keyboard.press("Control+z")
+        ok("undo", await J("ed.sheet.rootTopic.children.attached.length")==n0+2)
+        await pg.keyboard.press("Control+Shift+z")
+        ok("redo", await J("ed.sheet.rootTopic.children.attached.length")==n0+1)
+        # drag subtopic "运动学逆解" onto "微振动"
+        a = await J("ed.sheet.rootTopic.children.attached[0].children.attached[0].id")
+        c = await J("ed.sheet.rootTopic.children.attached[2].id")
+        ax,ay = await center(a); cx,cy = await center(c)
+        await pg.mouse.move(ax,ay); await pg.mouse.down()
+        for i in range(1,11): await pg.mouse.move(ax+(cx-ax)*i/10, ay+(cy-ay)*i/10)
+        await pg.screenshot(path=f"{OUT}/drag.png")
+        await pg.mouse.up()
+        ok("drag reparent", await J(f"ed.index().parent('{a}').id")==c)
+        # boundary ranges shift check: 微振动 boundary (0,1) -> new child appended, still (0,1)
+        ok("boundary kept", await J("ed.sheet.rootTopic.children.attached[2].boundaries[0].range")=="(0,1)")
+        # drop before first child of 微振动 -> boundary should shift
+        first = await J("ed.sheet.rootTopic.children.attached[2].children.attached[0].id")
+        fx,fy = await center(first)
+        bb = await J(f"(()=>{{const r=document.querySelector('[data-id=\"{first}\"]').getBoundingClientRect();return r.height}})()")
+        ax,ay = await center(a)
+        await pg.mouse.move(ax,ay); await pg.mouse.down()
+        for i in range(1,11): await pg.mouse.move(ax+(fx-ax)*i/10, ay+(fy-bb*0.45-ay)*i/10)
+        await pg.mouse.up()
+        ok("drop before shifts boundary", await J("ed.sheet.rootTopic.children.attached[2].boundaries[0].range")=="(1,2)" and await J("ed.sheet.rootTopic.children.attached[2].children.attached[0].id")==a)
+        # select two siblings & summary
+        k0 = await J("ed.sheet.rootTopic.children.attached[3].children.attached[0].id")
+        k1 = await J("ed.sheet.rootTopic.children.attached[3].children.attached[1].id")
+        x,y = await center(k0); await pg.mouse.click(x,y)
+        x,y = await center(k1); await pg.keyboard.down("Shift"); await pg.mouse.click(x,y); await pg.keyboard.up("Shift")
+        ok("multi select", await J("ed.sel.size")==2)
+        await pg.keyboard.press("Control+]")
+        await pg.keyboard.press("Enter")
+        ok("summary added", await J("ed.sheet.rootTopic.children.attached[3].summaries.length")==1)
+        x,y = await center(k0); await pg.mouse.click(x,y)
+        await pg.keyboard.press("Control+b")
+        ok("boundary added", await J("(ed.sheet.rootTopic.children.attached[3].boundaries||[]).length")==1)
+        # relationship
+        x,y = await center(k0); await pg.mouse.click(x,y)
+        await pg.keyboard.press("Control+l")
+        x,y = await center(rootId); await pg.mouse.click(x,y)
+        ok("relationship", await J("ed.sheet.relationships.length")==2)
+        # fold toggle via Ctrl+/
+        x,y = await center(c); await pg.mouse.click(x,y)
+        await pg.keyboard.press("Control+/")
+        ok("folded", await J(f"ed.index().topic('{c}').branch")=="folded")
+        # dblclick blank -> floating
+        nd = await J("ed.sheet.rootTopic.children.detached.length")
+        await pg.mouse.dblclick(150,700)
+        await pg.keyboard.press("Escape")
+        ok("floating", await J("ed.sheet.rootTopic.children.detached.length")==nd+1)
+        # arrow nav
+        x,y = await center(rootId); await pg.mouse.click(x,y)
+        await pg.keyboard.press("ArrowRight")
+        sel = await J("[...ed.sel][0]")
+        ok("arrow nav right -> main", await J(f"ed.index().parent('{sel}')?.id")==rootId)
+        # panel: style change shape
+        await J("ed.panel.tab='style'; ed.panel.refresh()")
+        await pg.select_option(".xs-panel select >> nth=1", "diamond")
+        ok("shape via panel", "diamond" in (await J(f"JSON.stringify(ed.index().topic('{sel}').style)")))
+        # marker via panel
+        await J("ed.panel.tab='topic'; ed.panel.refresh()")
+        await pg.click(".xs-marker-btn[aria-label='star-red']")
+        ok("marker", await J(f"ed.index().topic('{sel}').markers.some(m=>m.markerId==='star-red')"))
+        # note via panel
+        await pg.fill(".xs-panel textarea", "line1\nline2")
+        await pg.click(".xs-canvas", position={"x":5,"y":5})
+        ok("note", await J(f"ed.index().topic('{sel}').notes.plain.content")=="line1\nline2")
+        # context menu
+        x,y = await center(rootId); await pg.mouse.click(x,y,button="right")
+        ok("context menu items", await J("window.__lastMenu.items.length")>10)
+        # copy/paste via outline
+        await J("ed.copyFromMenu(false)")
+        await J("ed.pasteFromMenu()")
+        ok("paste", await J("ed.sel.size")>=1)
+        # sheets
+        await J("ed.addSheet()")
+        ok("2 sheets", await J("ed.wb.sheets.length")==2 and await J("document.querySelectorAll('.xs-sheet-tab').length")==2)
+        await J("ed.switchSheet(0)")
+        # theme switch
+        await J("ed.setTheme('dark')")
+        ok("theme set", await J("ed.sheet.theme.id")=="xmind-studio-dark")
+        # roundtrip
+        rt = await J("""(()=>{const buf=io.writeWorkbook(ed.wb,{});const wb2=io.readWorkbook(buf);return JSON.stringify(wb2.sheets)===JSON.stringify(ed.wb.sheets) && wb2.files.size===ed.wb.files.size})()""")
+        ok("roundtrip", rt)
+        png = await pg.evaluate("ed.thumbnail().then(b=>b?b.length:0)")
+        ok(f"thumbnail {png} bytes", png>1000)
+        svg = await J("new XMLSerializer().serializeToString(ed.buildExportSvg()).length")
+        ok(f"svg export {svg}", svg>1000)
+        await pg.screenshot(path=f"{OUT}/after.png")
+        print("\n".join(l for l in logs if 'error' in l.lower() or 'PAGEERROR' in l)[:3000])
+        await b.close()
+asyncio.run(main())
