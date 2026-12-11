@@ -119,6 +119,35 @@ npm run build   # type-check and production build
 
 手动安装：从最新 Release 下载 `main.js`、`manifest.json`、`styles.css`，放入 `<库>/.obsidian/plugins/xmind-studio/` 后启用。
 
+## ☕ Support Development
+If you find this plugin useful and would like to support its development, you can sponsor me via ko-fi, WeChat or Alipay. Any amount is welcome, thank you!
+
+Please also help spread the word by sharing about the plugin on Twitter, Reddit, or any other social media platform you regularly use.
+
+<p align="center">
+  <a href="https://ko-fi.com/pupu31415926" target="_blank">
+    <img src="images/31415926.png" width="200" />
+  </a>
+</p>
+
+
+<div align="center">
+  <table>
+    <tr>
+      <td align="center">
+        <img src="images/wechat-pay.png" alt="Wechat 微信" width="140"><br>
+        <b>微信 WeChat</b>
+      </td>
+      <td align="center">
+        <img src="images/alipay.png" alt="Alipay 支付宝" width="140"><br>
+        <b>支付宝 Alipay</b>
+      </td>
+    </tr>
+  </table>
+</div>
+
+
+
 ## License
 
 MIT
