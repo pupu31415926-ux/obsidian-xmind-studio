@@ -177,8 +177,8 @@ export class MindMapEditor extends Component {
 	}
 
 	onunload(): void {
-		cancelAnimationFrame(this.viewAnim);
-		cancelAnimationFrame(this.applyQueued);
+		window.cancelAnimationFrame(this.viewAnim);
+		window.cancelAnimationFrame(this.applyQueued);
 		for (const url of this.imageUrls.values()) URL.revokeObjectURL(url);
 		this.imageUrls.clear();
 		this.el.remove();
@@ -528,7 +528,7 @@ export class MindMapEditor extends Component {
 	/** Coalesces many view changes (wheel, drag) into one update per frame. */
 	private scheduleApply(): void {
 		if (this.applyQueued) return;
-		this.applyQueued = requestAnimationFrame(() => {
+		this.applyQueued = window.requestAnimationFrame(() => {
 			this.applyQueued = 0;
 			this.applyView();
 		});
@@ -543,14 +543,14 @@ export class MindMapEditor extends Component {
 		// the dot grid follows the canvas; it lives on its own element so updating it does not restyle the map
 		if (this.gridEl.isShown()) {
 			const size = gridSize(k);
-			this.gridEl.setCssProps({ "background-size": `${fmt(size)}px ${fmt(size)}px`, "background-position": `${fmt(mod(x, size))}px ${fmt(mod(y, size))}px` });
+			this.gridEl.setCssProps({ "--xs-grid-size": `${fmt(size)}px`, "--xs-grid-x": `${fmt(mod(x, size))}px`, "--xs-grid-y": `${fmt(mod(y, size))}px` });
 		}
 		if (this.editing) this.positionEditor();
 	}
 
 	/** Moves the view to a target, animated unless motion is reduced. */
 	private setView(target: { x: number; y: number; k: number }, animate = true, duration = 280): void {
-		cancelAnimationFrame(this.viewAnim);
+		window.cancelAnimationFrame(this.viewAnim);
 		if (!animate || this.reducedMotion) {
 			this.view = { ...target };
 			this.zoomTarget = null;
@@ -564,14 +564,14 @@ export class MindMapEditor extends Component {
 			const e = 1 - Math.pow(1 - p, 3);
 			this.view = { x: from.x + (target.x - from.x) * e, y: from.y + (target.y - from.y) * e, k: from.k + (target.k - from.k) * e };
 			this.applyView();
-			if (p < 1) this.viewAnim = requestAnimationFrame(step);
+			if (p < 1) this.viewAnim = window.requestAnimationFrame(step);
 			else this.zoomTarget = null;
 		};
-		this.viewAnim = requestAnimationFrame(step);
+		this.viewAnim = window.requestAnimationFrame(step);
 	}
 
 	private stopViewAnimation(): void {
-		cancelAnimationFrame(this.viewAnim);
+		window.cancelAnimationFrame(this.viewAnim);
 		this.zoomTarget = null;
 	}
 
@@ -588,7 +588,7 @@ export class MindMapEditor extends Component {
 			this.scheduleApply();
 			return;
 		}
-		cancelAnimationFrame(this.viewAnim);
+		window.cancelAnimationFrame(this.viewAnim);
 		this.zoomTarget = target;
 		this.setView(target, true, 120);
 	}
@@ -1266,7 +1266,7 @@ export class MindMapEditor extends Component {
 	insertImageFromComputer(): void {
 		const id = this.primary();
 		if (!id) return;
-		const input = document.body.createEl("input", { type: "file", attr: { accept: "image/*" } });
+		const input = activeDocument.body.createEl("input", { type: "file", attr: { accept: "image/*" } });
 		input.addClass("xs-hidden-input");
 		input.addEventListener("change", () => {
 			const f = input.files?.[0];
@@ -1661,7 +1661,7 @@ export class MindMapEditor extends Component {
 		});
 		ta.addEventListener("keydown", (e) => {
 			e.stopPropagation();
-			if (e.isComposing || e.keyCode === 229) return;
+			if (e.isComposing) return;
 			if (e.key === "Enter" && !e.shiftKey && !e.altKey) {
 				e.preventDefault();
 				const withMod = e.metaKey || e.ctrlKey;
@@ -2129,7 +2129,7 @@ export class MindMapEditor extends Component {
 	}
 
 	private onWheel(e: WheelEvent): void {
-		if (isInput(e.target) && !(e.target instanceof Element && e.target.closest(".xs-inline-editor"))) return;
+		if (isInput(e.target) && !(e.target as HTMLElement).closest(".xs-inline-editor")) return;
 		if (this.isChrome(e.target) && !(e.ctrlKey || e.metaKey)) return;
 		e.preventDefault();
 		const rect = this.canvas.getBoundingClientRect();
@@ -2433,10 +2433,10 @@ export class MindMapEditor extends Component {
 			}
 			return;
 		}
-		if (!mod && !e.altKey && (key.length === 1 || key === "Process" || e.keyCode === 229)) {
+		if (!mod && !e.altKey && (key.length === 1 || key === "Process")) {
 			// typing replaces the title, like XMind
 			e.stopPropagation();
-			if (key === "Process" || e.keyCode === 229) this.startEdit(id, "");
+			if (key === "Process") this.startEdit(id, "");
 			else {
 				e.preventDefault();
 				this.startEdit(id, key);

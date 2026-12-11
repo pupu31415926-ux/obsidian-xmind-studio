@@ -1698,7 +1698,7 @@ export function currentLang(): string {
 	try {
 		lang = getLanguage();
 	} catch {
-		lang = window.localStorage.getItem("language") ?? "en";
+		lang = "en";
 	}
 	return mapLang(lang);
 }

@@ -84,8 +84,9 @@ const FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC"
 let measureCtx: CanvasRenderingContext2D | null = null;
 function ctx(): CanvasRenderingContext2D {
 	if (!measureCtx) {
-		const c = document.createElement("canvas");
-		measureCtx = c.getContext("2d") as CanvasRenderingContext2D;
+		const c2 = createEl("canvas").getContext("2d");
+		if (!c2) throw new Error("Canvas 2D is not available");
+		measureCtx = c2;
 	}
 	return measureCtx;
 }
@@ -102,7 +103,7 @@ export function measure(text: string, font: string): number {
 	return c.measureText(text).width;
 }
 
-const CJK = /[⺀-鿿가-힯豈-﫿＀-￯　-〿]/;
+const CJK = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF\u3000-\u303F]/;
 
 export function wrapText(text: string, font: string, maxW: number): string[] {
 	const out: string[] = [];

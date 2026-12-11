@@ -176,19 +176,28 @@ function measureLine(n: LNode, line: string): number {
 	const key = n.font + "\u0000" + line;
 	let w = lineWidthCache.get(key);
 	if (w === undefined) {
-		if (!lineCtx) lineCtx = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
-		lineCtx.font = n.font;
-		w = lineCtx.measureText(line).width;
+		const lc = textCtx();
+		lc.font = n.font;
+		w = lc.measureText(line).width;
 		if (lineWidthCache.size > 5000) lineWidthCache.clear();
 		lineWidthCache.set(key, w);
 	}
 	return w;
 }
 
+function textCtx(): CanvasRenderingContext2D {
+	if (!lineCtx) {
+		const c = createEl("canvas").getContext("2d");
+		if (!c) throw new Error("Canvas 2D is not available");
+		lineCtx = c;
+	}
+	return lineCtx;
+}
+
 function textWidth(text: string, font: string): number {
-	if (!lineCtx) lineCtx = document.createElement("canvas").getContext("2d") as CanvasRenderingContext2D;
-	lineCtx.font = font;
-	return lineCtx.measureText(text).width;
+	const lc = textCtx();
+	lc.font = font;
+	return lc.measureText(text).width;
 }
 
 function togglePos(n: LNode): Pt {

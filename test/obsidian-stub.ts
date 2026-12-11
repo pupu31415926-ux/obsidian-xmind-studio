@@ -104,3 +104,7 @@ export class ToggleComponent {
 	setValue(v: boolean) { this.input.checked = v; return this; }
 	onChange(cb: (v: boolean) => void) { this.cb = cb; return this; }
 }
+
+(window as any).createEl = (tag: string, o?: any) => { const d = document.createElement("div"); const el = (d as any).createEl(tag, o); el.remove(); return el; };
+
+(window as any).activeDocument = document;

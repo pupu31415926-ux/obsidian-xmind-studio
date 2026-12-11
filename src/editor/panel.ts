@@ -353,9 +353,10 @@ export class FormatPanel {
 		const lk = link.createEl("input", { type: "text", cls: "xs-input", placeholder: tr.linkHint, value: topic.href ?? "" });
 		lk.addEventListener("change", () => ed.setLink(id, lk.value));
 		const lr = link.createDiv({ cls: "xs-btn-row" });
-		this.button(lr, tr.linkNote, async () => {
-			const v = await ed.host.pickNoteLink();
-			if (v) ed.setLink(id, v);
+		this.button(lr, tr.linkNote, () => {
+			void ed.host.pickNoteLink().then((v) => {
+				if (v) ed.setLink(id, v);
+			});
 		});
 		if (topic.href) this.button(lr, tr.openLink, () => ed.followLink(topic.href as string));
 

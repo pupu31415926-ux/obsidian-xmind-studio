@@ -122,7 +122,7 @@ export function writeWorkbook(wb: XWorkbook, opts: WriteOptions = {}): ArrayBuff
 	out["manifest.json"] = strToU8(JSON.stringify({ "file-entries": entries }));
 
 	const zipped = zipSync(out, { level: 6 });
-	return zipped.buffer.slice(zipped.byteOffset, zipped.byteOffset + zipped.byteLength) as ArrayBuffer;
+	return zipped.slice().buffer;
 }
 
 const LEGACY_STUB =

@@ -196,7 +196,8 @@
 	inset: 0;
 	pointer-events: none;
 	background-image: radial-gradient(circle, rgba(15, 23, 42, 0.22) 1.1px, transparent 1.4px);
-	background-size: 24px 24px;
+	background-size: var(--xs-grid-size, 24px) var(--xs-grid-size, 24px);
+	background-position: var(--xs-grid-x, 0) var(--xs-grid-y, 0);
 }
 
 .xs-dark-map .xs-grid {

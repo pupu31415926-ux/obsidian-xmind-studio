@@ -21,13 +21,14 @@ export interface TopicRef {
 
 export function childList(t: XTopic, kind: ChildKind): XTopic[] {
 	if (!t.children) t.children = {};
-	const c = t.children as XChildren;
-	if (!c[kind]) c[kind] = [];
-	return c[kind] as XTopic[];
+	const c: XChildren = t.children;
+	const list = c[kind] ?? [];
+	c[kind] = list;
+	return list;
 }
 
 export function peekChildren(t: XTopic, kind: ChildKind): XTopic[] {
-	return (t.children?.[kind] as XTopic[] | undefined) ?? [];
+	return t.children?.[kind] ?? [];
 }
 
 export function cleanupChildren(t: XTopic): void {

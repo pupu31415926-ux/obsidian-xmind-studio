@@ -17,7 +17,7 @@ export async function svgToPng(svg: SVGSVGElement, scale = 2, maxDim = 8000): Pr
 		img.onerror = () => reject(new Error("Could not rasterise SVG"));
 		img.src = url;
 	});
-	const canvas = document.createElement("canvas");
+	const canvas = createEl("canvas");
 	canvas.width = Math.max(1, Math.round(w * s));
 	canvas.height = Math.max(1, Math.round(h * s));
 	const c = canvas.getContext("2d") as CanvasRenderingContext2D;
