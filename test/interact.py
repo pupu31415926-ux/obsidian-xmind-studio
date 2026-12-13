@@ -1,9 +1,10 @@
+import os
 import asyncio, json
 from playwright.async_api import async_playwright
-OUT="/home/claude/xmind-studio/test/out"
+OUT=os.path.join(os.path.dirname(os.path.abspath(__file__)),"out")
 async def main():
     async with async_playwright() as p:
-        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME","/usr/bin/google-chrome"), args=["--no-sandbox"])
         pg = await b.new_page(viewport={"width":1400,"height":820})
         logs=[]
         pg.on("console", lambda m: logs.append(m.type+": "+m.text))
@@ -45,7 +46,7 @@ async def main():
         ok("undo", await J("ed.sheet.rootTopic.children.attached.length")==n0+2)
         await pg.keyboard.press("Control+Shift+z")
         ok("redo", await J("ed.sheet.rootTopic.children.attached.length")==n0+1)
-        # drag subtopic "运动学逆解" onto "微振动"
+        # drag subtopic "用户访谈" onto "推广"
         a = await J("ed.sheet.rootTopic.children.attached[0].children.attached[0].id")
         c = await J("ed.sheet.rootTopic.children.attached[2].id")
         ax,ay = await center(a); cx,cy = await center(c)
@@ -54,9 +55,9 @@ async def main():
         await pg.screenshot(path=f"{OUT}/drag.png")
         await pg.mouse.up()
         ok("drag reparent", await J(f"ed.index().parent('{a}').id")==c)
-        # boundary ranges shift check: 微振动 boundary (0,1) -> new child appended, still (0,1)
+        # boundary ranges shift check: 推广 boundary (0,1) -> new child appended, still (0,1)
         ok("boundary kept", await J("ed.sheet.rootTopic.children.attached[2].boundaries[0].range")=="(0,1)")
-        # drop before first child of 微振动 -> boundary should shift
+        # drop before first child of 推广 -> boundary should shift
         first = await J("ed.sheet.rootTopic.children.attached[2].children.attached[0].id")
         fx,fy = await center(first)
         bb = await J(f"(()=>{{const r=document.querySelector('[data-id=\"{first}\"]').getBoundingClientRect();return r.height}})()")

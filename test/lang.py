@@ -1,9 +1,10 @@
+import os
 import asyncio
 from playwright.async_api import async_playwright
-OUT="/home/claude/xmind-studio/test/out"
+OUT=os.path.join(os.path.dirname(os.path.abspath(__file__)),"out")
 async def main():
     async with async_playwright() as p:
-        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME","/usr/bin/google-chrome"), args=["--no-sandbox"])
         for lang in ["ja","de","ru","zh-TW"]:
             pg = await b.new_page(viewport={"width":1300,"height":760})
             await pg.add_init_script(f"window.__lang='{lang}'")

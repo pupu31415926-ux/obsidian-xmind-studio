@@ -1,6 +1,7 @@
+import os
 import asyncio, base64
 from playwright.async_api import async_playwright
-OUT="/home/claude/xmind-studio/test/out"
+OUT=os.path.join(os.path.dirname(os.path.abspath(__file__)),"out")
 # small 2:1 PNG
 import zlib, struct
 def png(w,h):
@@ -10,7 +11,7 @@ def png(w,h):
 B64=base64.b64encode(png(400,200)).decode()
 async def main():
     async with async_playwright() as p:
-        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME","/usr/bin/google-chrome"), args=["--no-sandbox"])
         pg = await b.new_page(viewport={"width":1400,"height":860})
         logs=[]; pg.on("pageerror", lambda e: logs.append(str(e)))
         await pg.goto(f"file://{OUT}/index.html"); await pg.wait_for_function("window.ready")

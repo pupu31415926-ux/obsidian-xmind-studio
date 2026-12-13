@@ -1,3 +1,4 @@
+
 export function svgToString(svg: SVGSVGElement): string {
 	return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg);
 }

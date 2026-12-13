@@ -1,4 +1,5 @@
 import type { XSheet, XTopic } from "../model/types";
+import { noteMarkdown } from "../model/notes";
 import { childList, cleanupChildren, formatRange, parseRange, peekChildren, TopicIndex, walk, newId, newTopic } from "../model/tree";
 
 /** Shift boundary/summary ranges of parent after inserting (delta=+1) or removing (delta=-1) the attached child at index. */
@@ -158,7 +159,7 @@ export function topicsToOutline(topics: XTopic[], withNotes = true): string {
 		const link = t.href ? ` (${t.href})` : "";
 		const labels = t.labels?.length ? ` #${t.labels.map((l) => l.replace(/\s+/g, "_")).join(" #")}` : "";
 		out.push(`${pad}- ${title}${link}${labels}`);
-		const note = t.notes?.plain?.content;
+		const note = noteMarkdown(t);
 		if (withNotes && note) for (const line of note.split("\n")) out.push(`${pad}  > ${line}`);
 		for (const c of peekChildren(t, "attached")) visit(c, depth + 1);
 	};
@@ -169,7 +170,7 @@ export function topicsToOutline(topics: XTopic[], withNotes = true): string {
 export function sheetToMarkdown(sheet: XSheet): string {
 	const root = sheet.rootTopic;
 	const lines: string[] = [`# ${(root.title ?? "").replace(/\n/g, " ")}`, ""];
-	const note = root.notes?.plain?.content;
+	const note = noteMarkdown(root);
 	if (note) lines.push(note, "");
 	lines.push(topicsToOutline(peekChildren(root, "attached")));
 	const floating = peekChildren(root, "detached");

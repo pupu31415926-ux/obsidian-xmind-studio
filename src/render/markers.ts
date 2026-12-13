@@ -86,7 +86,7 @@ export function drawMarker(parent: Element, id: string, x: number, y: number, s:
 			svgEl("path", { d: `M10 10 L10 3.5 A6.5 6.5 0 ${large} 1 ${ex} ${ey} Z`, fill: "#30A46C" }, g);
 		}
 	} else if (group === "flag") {
-		svgEl("path", { d: "M4 2 L4 19", stroke: "#555", "stroke-width": 1.8, "stroke-linecap": "round" }, g);
+		svgEl("path", { d: "M4 2 L4 19", fill: "none", stroke: "#555", "stroke-width": 1.8, "stroke-linecap": "round" }, g);
 		svgEl("path", { d: "M4.8 2.6 C9 0.8 11 4.6 16.5 3 L16.5 11 C11 12.6 9 8.8 4.8 10.6 Z", fill: color }, g);
 	} else if (group === "star") {
 		svgEl("path", { d: "M10 1.2 L12.6 6.8 L18.7 7.4 L14.1 11.5 L15.4 17.6 L10 14.5 L4.6 17.6 L5.9 11.5 L1.3 7.4 L7.4 6.8 Z", fill: color }, g);
@@ -114,7 +114,7 @@ export function drawMarker(parent: Element, id: string, x: number, y: number, s:
 		if (mood === "surprise") svgEl("circle", { cx: 10, cy: 13.4, r: 2.3, fill: "#5A3E00" }, g);
 		else
 			svgEl("path", { d: mouths[mood] ?? mouths.smile, fill: mood === "laugh" ? "#5A3E00" : "none", stroke: "#5A3E00", "stroke-width": 1.5, "stroke-linecap": "round" }, g);
-		if (mood === "angry") svgEl("path", { d: "M4.8 4.8 L8.4 6.4 M15.2 4.8 L11.6 6.4", stroke: "#5A3E00", "stroke-width": 1.4, "stroke-linecap": "round" }, g);
+		if (mood === "angry") svgEl("path", { d: "M4.8 4.8 L8.4 6.4 M15.2 4.8 L11.6 6.4", fill: "none", stroke: "#5A3E00", "stroke-width": 1.4, "stroke-linecap": "round" }, g);
 		if (mood === "cry") svgEl("path", { d: "M5.6 9.5 Q4.6 12 5.6 13 Q6.6 12 5.6 9.5 Z", fill: "#3E9BFF" }, g);
 	} else if (group === "symbol") {
 		const kind = id.split("-")[1];

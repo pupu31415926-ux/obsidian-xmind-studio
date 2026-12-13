@@ -1,9 +1,10 @@
+import os
 import asyncio
 from playwright.async_api import async_playwright
-OUT="/home/claude/xmind-studio/test/out"
+OUT=os.path.join(os.path.dirname(os.path.abspath(__file__)),"out")
 async def main():
     async with async_playwright() as p:
-        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME","/usr/bin/google-chrome"), args=["--no-sandbox"])
         pg = await b.new_page(viewport={"width":1400,"height":860})
         await pg.goto(f"file://{OUT}/index.html"); await pg.wait_for_function("window.ready")
         await pg.evaluate("ed.loadWorkbook(sample('classic')); ed.panel.setVisible(false,false); ed.zoomTo(0.8)"); await pg.wait_for_timeout(500)
@@ -21,6 +22,6 @@ async def main():
           await new Promise(r=>setTimeout(r,300)); running=false;
           return {max: Math.max(...devs).toFixed(2), mean:(devs.reduce((a,b)=>a+b,0)/devs.length).toFixed(2), frames: devs.length};
         })()""")
-        print("anchor deviation px:", res)
+        print(("PASS " if float(res["max"])<0.5 else "FAIL ")+"zoom anchor stays under the cursor", res)
         await b.close()
 asyncio.run(main())

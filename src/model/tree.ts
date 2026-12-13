@@ -122,28 +122,12 @@ export function formatRange(a: number, b: number): string {
 	return `(${Math.min(a, b)},${Math.max(a, b)})`;
 }
 
-export function plainNote(t: XTopic): string {
-	return t.notes?.plain?.content ?? "";
-}
-
 export function escapeHtml(s: string): string {
 	return s
 		.replace(/&/g, "&amp;")
 		.replace(/</g, "&lt;")
 		.replace(/>/g, "&gt;")
 		.replace(/"/g, "&quot;");
-}
-
-export function setPlainNote(t: XTopic, text: string): void {
-	if (!text.trim()) {
-		delete t.notes;
-		return;
-	}
-	const html = text
-		.split("\n")
-		.map((line) => `<div>${line ? escapeHtml(line) : "<br>"}</div>`)
-		.join("");
-	t.notes = { plain: { content: text }, realHTML: { content: html } };
 }
 
 export function countDescendants(t: XTopic): number {

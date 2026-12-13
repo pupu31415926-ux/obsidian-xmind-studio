@@ -1,6 +1,7 @@
+import os
 import asyncio
 from playwright.async_api import async_playwright
-OUT="/home/claude/xmind-studio/test/out"
+OUT=os.path.join(os.path.dirname(os.path.abspath(__file__)),"out")
 JS = """(async(k)=>{
   ed.view.k=k; ed.view.x=200; ed.view.y=300; ed['applyView']();
   await new Promise(r=>setTimeout(r,300));
@@ -10,7 +11,7 @@ JS = """(async(k)=>{
 })"""
 async def main():
     async with async_playwright() as p:
-        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME","/usr/bin/google-chrome"), args=["--no-sandbox"])
         pg = await b.new_page(viewport={"width":1400,"height":860})
         await pg.goto(f"file://{OUT}/index.html"); await pg.wait_for_function("window.ready")
         await pg.evaluate("""(()=>{const wb=sample('classic');const s=wb.sheets[0];let n=0;const T=(t,k=[])=>({id:'p'+(n++),class:'topic',title:t,...(k.length?{children:{attached:k}}:{})});

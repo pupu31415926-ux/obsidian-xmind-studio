@@ -3,6 +3,7 @@ import type XMindStudioPlugin from "./main";
 import { t, themeName, structureName, LANGS } from "./i18n";
 import { THEMES } from "./render/themes";
 import { STRUCTURES } from "./render/layout";
+import { DEFAULT_EXPORT, type ExportSettings } from "./editor/exporting";
 
 export interface XMindStudioSettings {
 	defaultTheme: string;
@@ -18,6 +19,8 @@ export interface XMindStudioSettings {
 	panMode: "right" | "left";
 	showGrid: boolean;
 	zoomStep: number;
+	backupLegacy: boolean;
+	exportOptions: ExportSettings;
 }
 
 export const DEFAULT_SETTINGS: XMindStudioSettings = {
@@ -34,6 +37,8 @@ export const DEFAULT_SETTINGS: XMindStudioSettings = {
 	panMode: "right",
 	showGrid: true,
 	zoomStep: 6,
+	backupLegacy: true,
+	exportOptions: { ...DEFAULT_EXPORT },
 };
 
 export class XMindStudioSettingTab extends PluginSettingTab {
@@ -159,6 +164,16 @@ export class XMindStudioSettingTab extends PluginSettingTab {
 			.addToggle((tg) =>
 				tg.setValue(this.plugin.settings.writeThumbnail).onChange((v) => {
 					this.plugin.settings.writeThumbnail = v;
+					save();
+				}),
+			);
+
+		new Setting(containerEl)
+			.setName(s.backupLegacy)
+			.setDesc(s.backupLegacyDesc)
+			.addToggle((tg) =>
+				tg.setValue(this.plugin.settings.backupLegacy).onChange((v) => {
+					this.plugin.settings.backupLegacy = v;
 					save();
 				}),
 			);

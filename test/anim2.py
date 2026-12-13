@@ -1,10 +1,11 @@
+import os
 import asyncio
 from playwright.async_api import async_playwright
 from PIL import Image
-OUT="/home/claude/xmind-studio/test/out"
+OUT=os.path.join(os.path.dirname(os.path.abspath(__file__)),"out")
 async def main():
     async with async_playwright() as p:
-        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME","/usr/bin/google-chrome"), args=["--no-sandbox"])
         pg = await b.new_page(viewport={"width":1300,"height":760})
         await pg.goto(f"file://{OUT}/index.html"); await pg.wait_for_function("window.ready")
         await pg.evaluate("ed.loadWorkbook(sample('rainbow')); ed.panel.setVisible(false,false)")

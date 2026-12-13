@@ -1,10 +1,11 @@
+import os
 import asyncio
 from playwright.async_api import async_playwright
-OUT="/home/claude/xmind-studio/test/out"
+OUT=os.path.join(os.path.dirname(os.path.abspath(__file__)),"out")
 WHEEL="(d)=>{const c=document.querySelector('.xs-canvas');for(const ev of d)c.dispatchEvent(new WheelEvent('wheel',{deltaY:ev[0],deltaMode:ev[1]||0,ctrlKey:true,clientX:700,clientY:400,bubbles:true,cancelable:true}))}"
 async def main():
     async with async_playwright() as p:
-        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME","/usr/bin/google-chrome"), args=["--no-sandbox"])
         pg = await b.new_page(viewport={"width":1400,"height":860})
         logs=[]; pg.on("pageerror", lambda e: logs.append(str(e)))
         await pg.goto(f"file://{OUT}/index.html"); await pg.wait_for_function("window.ready")

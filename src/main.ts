@@ -5,9 +5,10 @@ import { createWorkbook, writeWorkbook } from "./model/xmind-io";
 import { newTopic, peekChildren } from "./model/tree";
 import { buildXMindTheme } from "./render/themes";
 import { outlineToTopics } from "./editor/ops";
-import { pickFile } from "./editor/modals";
+import { askOverwrite, pickFile } from "./editor/modals";
 import { XMindEmbed } from "./embed";
 import { t, setLanguage } from "./i18n";
+import type { VaultDropItem } from "./editor/editor";
 
 interface EmbedContext {
 	containerEl: HTMLElement;
@@ -27,6 +28,8 @@ export default class XMindStudioPlugin extends Plugin {
 		setLanguage(this.settings.language);
 		this.registerView(VIEW_TYPE, (leaf) => new XMindView(leaf, this));
 		this.registerExtensions(["xmind"], VIEW_TYPE);
+		// lets the Page preview core plugin show notes linked from topics
+		this.registerHoverLinkSource(VIEW_TYPE, { display: "XMind Studio", defaultMod: false });
 		this.addSettingTab(new XMindStudioSettingTab(this.app, this));
 
 		this.addRibbonIcon("network", t().newMindMap, () => void this.createMindMap());
@@ -64,6 +67,9 @@ export default class XMindStudioPlugin extends Plugin {
 		viewCommand("export-markdown", t().exportMarkdown, (v) => void v.editor?.exportMarkdown());
 		viewCommand("copy-outline", t().copyOutline, (v) => void v.editor?.copyOutline());
 		viewCommand("fit", t().fit, (v) => v.editor?.fit());
+		viewCommand("find", t().find, (v) => v.editor?.search.open());
+		viewCommand("toggle-outline", t().outlineView, (v) => v.editor?.outline.toggle());
+		viewCommand("format-painter", t().formatPainterCommand, (v) => v.editor?.startPainter());
 		viewCommand("toggle-panel", t().togglePanel, (v) => {
 			const p = v.editor?.panel;
 			if (p) p.setVisible(!p.visible);
@@ -104,6 +110,7 @@ export default class XMindStudioPlugin extends Plugin {
 
 	async loadSettings(): Promise<void> {
 		this.settings = Object.assign({}, DEFAULT_SETTINGS, (await this.loadData()) as Partial<XMindStudioSettings> | null);
+		this.settings.exportOptions = Object.assign({}, DEFAULT_SETTINGS.exportOptions, this.settings.exportOptions);
 	}
 
 	async saveSettings(): Promise<void> {
@@ -216,16 +223,46 @@ export default class XMindStudioPlugin extends Plugin {
 		await this.createMindMap(file.parent ?? undefined, rootTitle, topics, file.basename);
 	}
 
-	async exportFile(source: TFile | null, name: string, data: string | Uint8Array): Promise<string> {
+	/**
+	 * Writes exported files next to the source map. If some already exist, asks once
+	 * whether to replace them or keep both. Returns the written paths, or null if cancelled.
+	 */
+	async exportFiles(source: TFile | null, files: { name: string; data: string | Uint8Array }[]): Promise<string[] | null> {
 		const folder = source?.parent?.path ?? "";
 		const dir = folder === "/" || folder === "" ? "" : `${folder}/`;
-		const path = normalizePath(dir + name);
-		const existing = this.app.vault.getAbstractFileByPath(path);
-		if (existing instanceof TFile) {
-			if (typeof data === "string") await this.app.vault.modify(existing, data);
-			else await this.app.vault.modifyBinary(existing, toArrayBuffer(data));
-		} else if (typeof data === "string") await this.app.vault.create(path, data);
-		else await this.app.vault.createBinary(path, toArrayBuffer(data));
+		const targets = files.map((f) => ({ ...f, path: normalizePath(dir + f.name) }));
+		const clashes = targets.filter((f) => this.app.vault.getAbstractFileByPath(f.path) instanceof TFile).map((f) => f.path);
+		let policy: "replace" | "keep" = "replace";
+		if (clashes.length) {
+			const answer = await askOverwrite(this.app, clashes);
+			if (!answer) return null;
+			policy = answer;
+		}
+		const written: string[] = [];
+		for (const f of targets) {
+			let path = f.path;
+			const existing = this.app.vault.getAbstractFileByPath(path);
+			if (existing instanceof TFile && policy === "replace") {
+				if (typeof f.data === "string") await this.app.vault.modify(existing, f.data);
+				else await this.app.vault.modifyBinary(existing, toArrayBuffer(f.data));
+			} else {
+				if (existing) {
+					const dot = f.name.lastIndexOf(".");
+					path = this.uniquePath(folder, f.name.slice(0, dot), f.name.slice(dot + 1));
+				}
+				if (typeof f.data === "string") await this.app.vault.create(path, f.data);
+				else await this.app.vault.createBinary(path, toArrayBuffer(f.data));
+			}
+			written.push(path);
+		}
+		return written;
+	}
+
+	/** Writes bytes next to a file as "<name> (<suffix>).xmind" and returns the new path. */
+	async writeCopy(source: TFile, data: ArrayBuffer, suffix: string): Promise<string> {
+		const folder = source.parent?.path ?? "";
+		const path = this.uniquePath(folder, `${source.basename} (${suffix})`, source.extension);
+		await this.app.vault.createBinary(path, data);
 		return path;
 	}
 
@@ -241,9 +278,7 @@ export default class XMindStudioPlugin extends Plugin {
 	async pickNoteLink(): Promise<string | null> {
 		const files = this.app.vault.getFiles();
 		const f = await pickFile(this.app, files, t().linkNote);
-		if (!f) return null;
-		const vault = this.app.vault.getName();
-		return `obsidian://open?vault=${encodeURIComponent(vault)}&file=${encodeURIComponent(f.path)}`;
+		return f ? this.linkFor(f) : null;
 	}
 
 	async pickVaultImage(): Promise<{ bytes: Uint8Array; name: string } | null> {
@@ -251,6 +286,74 @@ export default class XMindStudioPlugin extends Plugin {
 		const f = await pickFile(this.app, files, t().pickImage);
 		if (!f) return null;
 		return { bytes: new Uint8Array(await this.app.vault.readBinary(f)), name: f.name };
+	}
+
+	/** Link stored in a topic for a vault file (obsidian:// URL, which XMind can open too). */
+	linkFor(file: TFile): string {
+		return `obsidian://open?vault=${encodeURIComponent(this.app.vault.getName())}&file=${encodeURIComponent(file.path)}`;
+	}
+
+	/** Resolves a topic link to a vault file path when it points into this vault. */
+	vaultPathOf(href: string, sourcePath: string): string | null {
+		const h = href.trim();
+		const wiki = /^\[\[([^\]|#]+)(#[^\]|]*)?(\|[^\]]*)?\]\]$/.exec(h);
+		let target: string | null = null;
+		if (wiki) target = wiki[1];
+		else if (h.startsWith("obsidian://open")) {
+			try {
+				const url = new URL(h);
+				const vault = url.searchParams.get("vault");
+				if (!vault || vault === this.app.vault.getName()) target = url.searchParams.get("file") ?? url.searchParams.get("path");
+			} catch {
+				target = null;
+			}
+		} else if (!/^[a-z][a-z0-9+.-]*:/i.test(h)) target = h;
+		if (!target) return null;
+		const file = this.app.metadataCache.getFirstLinkpathDest(target, sourcePath) ?? this.app.vault.getAbstractFileByPath(target);
+		return file instanceof TFile ? file.path : null;
+	}
+
+	/**
+	 * Files dragged from Obsidian (file explorer, search, tabs, links) onto a mind map.
+	 * Uses Obsidian's drag manager when available and falls back to the dropped text.
+	 */
+	async vaultDrop(e: DragEvent, sourcePath: string): Promise<VaultDropItem[]> {
+		const files: TFile[] = [];
+		const dm = (this.app as unknown as { dragManager?: { draggable?: { type?: string; file?: TAbstractFile; files?: TAbstractFile[]; linktext?: string } | null } }).dragManager;
+		const d = dm?.draggable;
+		const add = (f: TAbstractFile | null | undefined) => {
+			if (f instanceof TFile && !files.includes(f)) files.push(f);
+		};
+		if (d) {
+			if (d.file) add(d.file);
+			for (const f of d.files ?? []) add(f);
+			if (d.linktext) add(this.app.metadataCache.getFirstLinkpathDest(d.linktext, sourcePath));
+		}
+		if (!files.length) {
+			const text = e.dataTransfer?.getData("text/plain") ?? "";
+			for (const line of text.split(/\r?\n/)) {
+				const path = line.trim() ? this.vaultPathOf(line.trim(), sourcePath) : null;
+				if (path) add(this.app.vault.getAbstractFileByPath(path));
+			}
+		}
+		const out: VaultDropItem[] = [];
+		for (const f of files) {
+			const isImage = IMAGE_EXT.includes(f.extension.toLowerCase());
+			out.push({
+				title: f.basename,
+				href: this.linkFor(f),
+				image: isImage ? { bytes: new Uint8Array(await this.app.vault.readBinary(f)), name: f.name } : undefined,
+			});
+		}
+		return out;
+	}
+
+	/** Shows Obsidian's page preview for a topic link that points to a note in this vault. */
+	hoverLink(e: MouseEvent, targetEl: HTMLElement, href: string, view: XMindView): void {
+		const sourcePath = view.file?.path ?? "";
+		const path = this.vaultPathOf(href, sourcePath);
+		if (!path) return;
+		this.app.workspace.trigger("hover-link", { event: e, source: VIEW_TYPE, hoverParent: view, targetEl, linktext: path, sourcePath });
 	}
 
 	openHref(href: string, sourcePath: string): void {

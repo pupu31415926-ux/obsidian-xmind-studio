@@ -1,9 +1,10 @@
+import os
 import asyncio
 from playwright.async_api import async_playwright
-OUT="/home/claude/xmind-studio/test/out"; IMG="/home/claude/xmind-studio/images"
+OUT=os.path.join(os.path.dirname(os.path.abspath(__file__)),"out"); IMG=os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","images")
 async def main():
     async with async_playwright() as p:
-        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME","/usr/bin/google-chrome"), args=["--no-sandbox"])
         pg = await b.new_page(viewport={"width":1500,"height":860}, device_scale_factor=2)
         await pg.goto(f"file://{OUT}/index.html"); await pg.wait_for_function("window.ready")
         for name, th, st in [("map-classic","classic","org.xmind.ui.map.unbalanced"),("org-dark","dark","org.xmind.ui.org-chart.down"),("logic-business","business","org.xmind.ui.logic.right")]:

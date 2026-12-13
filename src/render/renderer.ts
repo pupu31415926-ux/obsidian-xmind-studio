@@ -1,5 +1,6 @@
 import type { XRelationship, XSheet } from "../model/types";
 import { svgEl, fmt } from "./svg";
+import { notePlain } from "../model/notes";
 import { drawMarker } from "./markers";
 import { mix, luminance } from "./themes";
 import type { Box, LNode, MapLayout } from "./layout";
@@ -16,6 +17,23 @@ export interface RenderOptions {
 	selectedBoundary?: string | null;
 	selectedSummary?: string | null;
 	editingId?: string | null;
+	/** Non-interactive output: draw "+N" badges on collapsed branches (export). */
+	collapsedBadges?: boolean;
+	/** Non-interactive output: draw clickable fold buttons (interactive embeds). */
+	toggles?: boolean;
+	/**
+	 * Keep the DOM of topics whose drawing did not change since the previous render
+	 * (they are only moved). Makes edits on large maps much cheaper.
+	 */
+	reuse?: boolean;
+}
+
+export interface StandaloneOptions {
+	padding?: number;
+	/** Leave the background transparent. */
+	transparent?: boolean;
+	collapsedBadges?: boolean;
+	toggles?: boolean;
 }
 
 export interface Pt {
@@ -37,6 +55,12 @@ export function translated<K extends keyof SVGElementTagNameMap>(tag: K, key: st
 
 /** Renders a whole sheet layout into the given <g>. */
 export function renderLayout(layout: MapLayout, sheet: XSheet, g: SVGGElement, opts: RenderOptions): void {
+	const reusable = new Map<string, SVGGElement>();
+	if (opts.reuse) {
+		const layer = g.querySelector(":scope > .xs-layer-topics");
+		if (layer) for (const el of Array.from(layer.children)) if (el.tagName === "g" && el.hasAttribute("data-sig")) reusable.set(el.getAttribute("data-key") ?? "", el as SVGGElement);
+	}
+	reuseCache = reusable;
 	while (g.firstChild) g.removeChild(g.firstChild);
 	const lBoundaries = svgEl("g", { class: "xs-layer-boundaries" }, g);
 	const lLines = svgEl("g", { class: "xs-layer-lines" }, g);
@@ -88,8 +112,34 @@ export function topicRadius(n: LNode): number {
 	return Math.min(n.role === "central" ? 14 : 10, n.h / 3 + 4);
 }
 
+/** Everything a topic's drawing depends on, apart from its position. */
+function topicSignature(n: LNode, layout: MapLayout, opts: RenderOptions): string {
+	return JSON.stringify([
+		n.role, n.kind, n.style, n.branchColor, n.fill, n.text, n.border, n.line, n.w, n.h, n.lines, n.font, n.lineHeight,
+		n.textX, n.textY, n.textW, n.markers, n.icons, n.labels, n.image, n.struct, n.dir, n.vsign, n.side,
+		n.collapsed, n.hiddenCount, n.hasChildren, n.parent?.struct, layout.theme.background,
+		opts.interactive, !!opts.toggles, !!opts.collapsedBadges, opts.editingId === n.id,
+		n.icons.length ? [notePlain(n.topic).slice(0, 400), n.topic.href ?? ""] : 0,
+	]);
+}
+
+let reuseCache = new Map<string, SVGGElement>();
+
 function drawTopic(n: LNode, layout: MapLayout, parent: SVGGElement, opts: RenderOptions): void {
-	const g = translated("g", `t:${n.id}`, n.x, n.y, { class: `xs-topic xs-role-${n.role}${opts.editingId === n.id ? " is-editing" : ""}`, "data-id": n.id }, parent);
+	const key = `t:${n.id}`;
+	const sig = opts.reuse ? topicSignature(n, layout, opts) : null;
+	if (sig !== null) {
+		const old = reuseCache.get(key);
+		if (old && old.getAttribute("data-sig") === sig) {
+			// unchanged: just move it
+			old.setAttribute("data-tx", fmt(n.x));
+			old.setAttribute("data-ty", fmt(n.y));
+			old.setAttribute("transform", `translate(${fmt(n.x)},${fmt(n.y)})`);
+			parent.appendChild(old);
+			return;
+		}
+	}
+	const g = translated("g", key, n.x, n.y, { class: `xs-topic xs-role-${n.role}${opts.editingId === n.id ? " is-editing" : ""}`, "data-id": n.id, "data-sig": sig ?? undefined }, parent);
 	const s = n.style;
 	if (opts.interactive) {
 		svgEl("rect", { x: -4, y: -4, width: fmt(n.w + 8), height: fmt(n.h + 8), rx: fmt(topicRadius(n)), class: "xs-hover-ring" }, g);
@@ -146,7 +196,8 @@ function drawTopic(n: LNode, layout: MapLayout, parent: SVGGElement, opts: Rende
 
 	for (const ic of n.icons) {
 		const ig = svgEl("g", { class: `xs-icon xs-icon-${ic.kind}`, "data-icon": ic.kind, transform: `translate(${fmt(ic.x)},${fmt(ic.y)}) scale(${fmt(ic.s / 20)})` }, g);
-		svgEl("rect", { x: -2, y: -2, width: 24, height: 24, rx: 5, class: "xs-icon-bg" }, ig);
+		// hover background for the editor only: without an explicit fill it renders as a black box in exports
+		if (opts.interactive) svgEl("rect", { x: -2, y: -2, width: 24, height: 24, rx: 5, class: "xs-icon-bg", fill: n.text, "fill-opacity": 0 }, ig);
 		const col = n.text;
 		const attrs = { fill: "none", stroke: col, "stroke-width": 1.7, "stroke-linecap": "round", "stroke-linejoin": "round", opacity: 0.8 };
 		if (ic.kind === "note") {
@@ -155,7 +206,7 @@ function drawTopic(n: LNode, layout: MapLayout, parent: SVGGElement, opts: Rende
 			svgEl("path", { d: "M8.6 11.4l2.8-2.8 M7.4 9.4l-1.7 1.7a2.7 2.7 0 0 0 3.8 3.8l1.7-1.7 M12.6 10.6l1.7-1.7a2.7 2.7 0 0 0-3.8-3.8l-1.7 1.7", ...attrs }, ig);
 		}
 		const title = svgEl("title", {}, ig);
-		title.textContent = ic.kind === "note" ? (n.topic.notes?.plain?.content ?? "").slice(0, 400) : n.topic.href ?? "";
+		title.textContent = ic.kind === "note" ? notePlain(n.topic).slice(0, 400) : n.topic.href ?? "";
 	}
 
 	const dark = luminance(layout.theme.background) < 0.3;
@@ -167,7 +218,7 @@ function drawTopic(n: LNode, layout: MapLayout, parent: SVGGElement, opts: Rende
 		t.textContent = l.text;
 	}
 
-	if (opts.interactive && n.hasChildren && n.kind !== "root") drawToggle(n, layout, g);
+	if (n.hasChildren && n.kind !== "root" && (opts.interactive || opts.toggles || (opts.collapsedBadges && n.collapsed))) drawToggle(n, layout, g, opts.interactive || !!opts.toggles);
 }
 
 const lineWidthCache = new Map<string, number>();
@@ -218,12 +269,13 @@ function togglePos(n: LNode): Pt {
 	}
 }
 
-function drawToggle(n: LNode, layout: MapLayout, g: SVGGElement): void {
+function drawToggle(n: LNode, layout: MapLayout, g: SVGGElement, clickable: boolean): void {
 	const p = togglePos(n);
 	const tg = svgEl("g", { class: `xs-toggle${n.collapsed ? " is-collapsed" : ""}`, "data-toggle": n.id, transform: `translate(${fmt(p.x)},${fmt(p.y)})` }, g);
 	const inner = svgEl("g", { class: "xs-toggle-inner" }, tg);
 	const color = n.line;
-	svgEl("circle", { cx: 0, cy: 0, r: 11, fill: "transparent" }, inner);
+	// generous invisible hit area (not needed in exported files)
+	if (clickable) svgEl("circle", { cx: 0, cy: 0, r: 11, fill: "transparent" }, inner);
 	if (n.collapsed) {
 		const label = n.hiddenCount > 99 ? "99+" : String(n.hiddenCount);
 		const w = Math.max(18, label.length * 7 + 9);
@@ -396,7 +448,7 @@ function drawSummaries(n: LNode, parent: SVGGElement, opts: RenderOptions): void
 			d = s.dir === "down" ? bracePath(ab.y1, ab.y0, ab.x0, ab.x1, tip, true) : bracePath(ab.y0, ab.y1, ab.x0, ab.x1, tip, true);
 		}
 		const g = svgEl("g", { class: "xs-summary" + (opts.selectedSummary === s.data.id ? " is-selected" : ""), "data-summary": s.data.id, "data-owner": n.id }, parent);
-		svgEl("path", { d, stroke: "transparent", "stroke-width": 14, fill: "none", class: "xs-hit" }, g);
+		if (opts.interactive) svgEl("path", { d, stroke: "transparent", "stroke-width": 14, fill: "none", class: "xs-hit" }, g);
 		svgEl("path", { d, stroke: color, "stroke-width": 1.8, fill: "none", "stroke-linecap": "round", class: "xs-summary-line", "data-key": `s:${s.data.id}` }, g);
 	}
 }
@@ -414,7 +466,7 @@ function drawBoundaries(n: LNode, layout: MapLayout, parent: SVGGElement, opts: 
 		const g = svgEl("g", { class: "xs-boundary" + (opts.selectedBoundary === b.data.id ? " is-selected" : ""), "data-boundary": b.data.id, "data-owner": n.id }, parent);
 		const d = roundedRectPath(x, y, w, h, 12);
 		svgEl("path", { d, fill, stroke, "stroke-width": th.width, "stroke-dasharray": th.dash ? "6 4" : undefined, class: "xs-boundary-shape", "data-key": `b:${b.data.id}` }, g);
-		svgEl("path", { d, fill: "none", stroke: "transparent", "stroke-width": 12, class: "xs-hit xs-boundary-hit" }, g);
+		if (opts.interactive) svgEl("path", { d, fill: "none", stroke: "transparent", "stroke-width": 12, class: "xs-hit xs-boundary-hit" }, g);
 		if (b.data.title) {
 			const fs = 12;
 			const tw = Math.min(textWidth(b.data.title, `600 ${fs}px sans-serif`) + 16, w);
@@ -493,7 +545,7 @@ function drawRelationship(rel: XRelationship, layout: MapLayout, parent: SVGGEle
 	const { p1, p2, c1, c2, mid } = geo;
 	const d = `M${fmt(p1.x)},${fmt(p1.y)} C${fmt(c1.x)},${fmt(c1.y)} ${fmt(c2.x)},${fmt(c2.y)} ${fmt(p2.x)},${fmt(p2.y)}`;
 	const g = svgEl("g", { class: "xs-relationship" + (opts.selectedRel === rel.id ? " is-selected" : ""), "data-rel": rel.id }, parent);
-	svgEl("path", { d, stroke: "transparent", "stroke-width": 14, fill: "none", class: "xs-hit" }, g);
+	if (opts.interactive) svgEl("path", { d, stroke: "transparent", "stroke-width": 14, fill: "none", class: "xs-hit" }, g);
 	svgEl("path", { d, stroke: color, "stroke-width": width, fill: "none", "stroke-dasharray": dash ? "7 5" : undefined, "stroke-linecap": "round", class: "xs-rel-line", "data-key": `r:${rel.id}` }, g);
 	const ang = Math.atan2(p2.y - c2.y, p2.x - c2.x);
 	const al = 11;
@@ -515,7 +567,9 @@ function drawRelationship(rel: XRelationship, layout: MapLayout, parent: SVGGEle
 }
 
 /** Builds a standalone SVG of the whole sheet (for export / thumbnails / embeds). */
-export function buildStandaloneSvg(layout: MapLayout, sheet: XSheet, padding = 40): SVGSVGElement {
+export function buildStandaloneSvg(layout: MapLayout, sheet: XSheet, options: StandaloneOptions | number = {}): SVGSVGElement {
+	const o: StandaloneOptions = typeof options === "number" ? { padding: options } : options;
+	const padding = o.padding ?? 40;
 	const b = layout.bounds;
 	let x0 = b.x0;
 	let y0 = b.y0;
@@ -538,8 +592,8 @@ export function buildStandaloneSvg(layout: MapLayout, sheet: XSheet, padding = 4
 	const w = x1 - x0;
 	const h = y1 - y0;
 	const svg = svgEl("svg", { xmlns: "http://www.w3.org/2000/svg", viewBox: `${fmt(x0)} ${fmt(y0)} ${fmt(w)} ${fmt(h)}`, width: fmt(w), height: fmt(h) });
-	svgEl("rect", { x: fmt(x0), y: fmt(y0), width: fmt(w), height: fmt(h), fill: layout.theme.background }, svg);
+	if (!o.transparent) svgEl("rect", { x: fmt(x0), y: fmt(y0), width: fmt(w), height: fmt(h), fill: layout.theme.background }, svg);
 	const g = svgEl("g", {}, svg);
-	renderLayout(layout, sheet, g, { interactive: false });
+	renderLayout(layout, sheet, g, { interactive: false, collapsedBadges: o.collapsedBadges, toggles: o.toggles });
 	return svg;
 }

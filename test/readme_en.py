@@ -1,6 +1,7 @@
+import os
 import asyncio
 from playwright.async_api import async_playwright
-OUT="/home/claude/xmind-studio/test/out"; IMG="/home/claude/xmind-studio/images"
+OUT=os.path.join(os.path.dirname(os.path.abspath(__file__)),"out"); IMG=os.path.join(os.path.dirname(os.path.abspath(__file__)),"..","images")
 BUILD = """(theme, st) => {
   const wb = io.createWorkbook('Weekend Garden Project','Sheet 1'); const s = wb.sheets[0];
   let n=0; const T=(title,extra={},kids=[])=>{const t={id:'t'+(n++),class:'topic',title,...extra}; if(kids.length)t.children={attached:kids}; return t;};
@@ -24,7 +25,7 @@ BUILD = """(theme, st) => {
 }"""
 async def main():
     async with async_playwright() as p:
-        b = await p.chromium.launch(executable_path="/usr/bin/google-chrome", args=["--no-sandbox"])
+        b = await p.chromium.launch(executable_path=os.environ.get("CHROME","/usr/bin/google-chrome"), args=["--no-sandbox"])
         pg = await b.new_page(viewport={"width":1500,"height":860}, device_scale_factor=2)
         await pg.add_init_script("window.__lang='en'")
         await pg.goto(f"file://{OUT}/index.html"); await pg.wait_for_function("window.ready")

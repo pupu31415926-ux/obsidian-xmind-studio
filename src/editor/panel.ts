@@ -5,7 +5,8 @@ import { THEMES, parseColor, lineToXMind, shapeToXMind, type ShapeKind, type Lin
 import { MARKER_GROUPS, drawMarker } from "../render/markers";
 import { STRUCTURES } from "../render/layout";
 import { svgEl } from "../render/svg";
-import { plainNote, setPlainNote } from "../model/tree";
+import { noteMarkdown, setNoteMarkdown } from "../model/notes";
+import { markdownShortcuts } from "./modals";
 import type { XBoundary } from "../model/types";
 
 type Tab = "style" | "topic";
@@ -224,6 +225,9 @@ export class FormatPanel {
 			["Alt+↑/↓", t().moveUpDown],
 			[`${mod}+Z / ${mod}+Shift+Z`, `${t().undo} / ${t().redo}`],
 			[`${mod}+D`, t().duplicate],
+			[`${mod}+F`, t().shortcutFind],
+			[`${mod}+Shift+O`, t().shortcutOutline],
+			[`${mod}+Alt+C / V`, t().shortcutStyle],
 		];
 		const tr0 = t();
 		if (ed.host.panMode() === "right") items.unshift([tr0.rightDrag, tr0.moveCanvas], [tr0.leftDragBlank, tr0.boxSelect]);
@@ -336,14 +340,21 @@ export class FormatPanel {
 
 		const note = this.section(tr.note);
 		const ta = note.createEl("textarea", { cls: "xs-textarea", placeholder: tr.noteHint });
-		ta.value = plainNote(topic);
+		ta.value = noteMarkdown(topic);
+		ta.addEventListener("keydown", (e) => {
+			e.stopPropagation();
+			markdownShortcuts(ta, e);
+		});
 		ta.addEventListener("change", () => {
-			if (ta.value === plainNote(topic)) return;
+			if (ta.value === noteMarkdown(topic)) return;
 			ed.mutate(() => {
 				const t0 = ed.index().topic(id);
-				if (t0) setPlainNote(t0, ta.value);
+				if (t0) setNoteMarkdown(t0, ta.value);
 			}, { refreshPanel: false });
 		});
+		const nr = note.createDiv({ cls: "xs-btn-row" });
+		this.button(nr, tr.noteOpenEditor, () => void ed.editNoteFor(id));
+		note.createDiv({ cls: "xs-panel-hint", text: tr.noteMarkdownHint });
 
 		const labels = this.section(tr.labels);
 		const li = labels.createEl("input", { type: "text", cls: "xs-input", placeholder: tr.labelsHint, value: (topic.labels ?? []).join(", ") });

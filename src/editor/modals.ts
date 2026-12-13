@@ -1,4 +1,5 @@
-import { App, FuzzySuggestModal, Modal, Setting, TFile } from "obsidian";
+import type { ExportSettings } from "./exporting";
+import { App, Component, FuzzySuggestModal, MarkdownRenderer, Modal, Setting, TFile } from "obsidian";
 import { t, bare } from "../i18n";
 
 export function promptText(app: App, title: string, value: string, placeholder = ""): Promise<string | null> {
@@ -65,15 +66,56 @@ export function confirmAction(app: App, message: string): Promise<boolean> {
 	});
 }
 
-export function editNote(app: App, title: string, value: string): Promise<string | null> {
+/** Wraps the textarea selection in a Markdown marker (Mod+B, Mod+I). */
+export function wrapSelection(ta: HTMLTextAreaElement, mark: string): void {
+	const { selectionStart: a, selectionEnd: b, value } = ta;
+	const sel = value.slice(a, b);
+	ta.setRangeText(`${mark}${sel}${mark}`, a, b, "end");
+	if (!sel) ta.setSelectionRange(a + mark.length, a + mark.length);
+	ta.dispatchEvent(new Event("input"));
+}
+
+export function markdownShortcuts(ta: HTMLTextAreaElement, e: KeyboardEvent): boolean {
+	const mod = e.metaKey || e.ctrlKey;
+	if (!mod || e.altKey) return false;
+	const k = e.key.toLowerCase();
+	if (k === "b") wrapSelection(ta, "**");
+	else if (k === "i") wrapSelection(ta, "*");
+	else return false;
+	e.preventDefault();
+	return true;
+}
+
+export function editNote(app: App, title: string, value: string, sourcePath: string): Promise<string | null> {
 	return new Promise((resolve) => {
 		const m = new Modal(app);
+		const comp = new Component();
+		comp.load();
 		let result: string | null = null;
 		m.titleEl.setText(`${t().note} · ${title}`);
 		m.modalEl.addClass("xs-note-modal");
+		const tabs = m.contentEl.createDiv({ cls: "xs-note-tabs" });
+		const editTab = tabs.createDiv({ cls: "xs-note-tab is-active", text: t().noteEditTab });
+		const previewTab = tabs.createDiv({ cls: "xs-note-tab", text: t().notePreviewTab });
 		const ta = m.contentEl.createEl("textarea", { cls: "xs-note-textarea", placeholder: t().noteHint });
+		const preview = m.contentEl.createDiv({ cls: "xs-note-preview markdown-rendered" });
+		preview.hide();
+		m.contentEl.createDiv({ cls: "xs-panel-hint", text: t().noteMarkdownHint });
 		ta.value = value;
+		const show = (p: boolean) => {
+			editTab.toggleClass("is-active", !p);
+			previewTab.toggleClass("is-active", p);
+			ta.toggle(!p);
+			preview.toggle(p);
+			if (p) {
+				preview.empty();
+				void MarkdownRenderer.render(app, ta.value || " ", preview, sourcePath, comp);
+			} else ta.focus();
+		};
+		editTab.addEventListener("click", () => show(false));
+		previewTab.addEventListener("click", () => show(true));
 		ta.addEventListener("keydown", (e) => {
+			if (markdownShortcuts(ta, e)) return;
 			if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
 				e.preventDefault();
 				result = ta.value;
@@ -91,7 +133,10 @@ export function editNote(app: App, title: string, value: string): Promise<string
 						m.close();
 					}),
 			);
-		m.onClose = () => resolve(result);
+		m.onClose = () => {
+			comp.unload();
+			resolve(result);
+		};
 		m.open();
 		window.setTimeout(() => ta.focus(), 10);
 	});
@@ -172,5 +217,93 @@ export function linkModal(app: App, current: string, onPickNote: () => Promise<s
 		m.onClose = () => resolve(result);
 		m.open();
 		window.setTimeout(() => input.focus(), 10);
+	});
+}
+
+/** Asks what to do when the file changed on disk while there are unsaved edits. */
+export function chooseConflict(app: App, fileName: string): Promise<"mine" | "theirs" | "copy"> {
+	return new Promise((resolve) => {
+		const m = new Modal(app);
+		let result: "mine" | "theirs" | "copy" = "copy";
+		m.titleEl.setText(t().conflictTitle);
+		m.contentEl.createEl("p", { text: t().conflictBody.replace("{file}", fileName) });
+		const pick = (r: "mine" | "theirs" | "copy") => {
+			result = r;
+			m.close();
+		};
+		new Setting(m.contentEl)
+			.addButton((b) => b.setButtonText(t().conflictTheirs).onClick(() => pick("theirs")))
+			.addButton((b) => b.setButtonText(t().conflictCopy).onClick(() => pick("copy")))
+			.addButton((b) => b.setButtonText(t().conflictMine).setCta().onClick(() => pick("mine")));
+		// closing the dialog without choosing keeps both versions
+		m.onClose = () => resolve(result);
+		m.open();
+	});
+}
+
+/** Export options dialog. Resolves with the chosen options, or null when cancelled. */
+export function exportOptionsModal(app: App, format: "png" | "svg", current: ExportSettings, sheetCount: number): Promise<ExportSettings | null> {
+	return new Promise((resolve) => {
+		const tr = t();
+		const m = new Modal(app);
+		const o: ExportSettings = { ...current };
+		let done = false;
+		m.titleEl.setText(format === "png" ? tr.exportPng : tr.exportSvg);
+		const c = m.contentEl;
+		if (format === "png") {
+			new Setting(c).setName(tr.exportScale).addDropdown((d) => {
+				for (const s of [1, 2, 3]) d.addOption(String(s), `${s}×`);
+				d.setValue(String(o.scale)).onChange((v) => (o.scale = Number(v)));
+			});
+		}
+		new Setting(c).setName(tr.exportTransparent).addToggle((tg) => tg.setValue(o.transparent).onChange((v) => (o.transparent = v)));
+		new Setting(c)
+			.setName(tr.exportBadges)
+			.setDesc(tr.exportBadgesDesc)
+			.addToggle((tg) => tg.setValue(o.collapsedBadges).onChange((v) => (o.collapsedBadges = v)));
+		if (sheetCount > 1) {
+			new Setting(c).setName(tr.exportScope).addDropdown((d) => {
+				d.addOption("current", tr.exportCurrentSheet);
+				d.addOption("all", tr.exportAllSheets.replace("{n}", String(sheetCount)));
+				d.setValue(o.allSheets ? "all" : "current").onChange((v) => (o.allSheets = v === "all"));
+			});
+		} else o.allSheets = false;
+		new Setting(c)
+			.addButton((b) => b.setButtonText(tr.cancel).onClick(() => m.close()))
+			.addButton((b) =>
+				b
+					.setButtonText(tr.exportAction)
+					.setCta()
+					.onClick(() => {
+						done = true;
+						m.close();
+					}),
+			);
+		m.onClose = () => resolve(done ? o : null);
+		m.open();
+	});
+}
+
+/** Asks what to do when export targets already exist. */
+export function askOverwrite(app: App, paths: string[]): Promise<"replace" | "keep" | null> {
+	return new Promise((resolve) => {
+		const tr = t();
+		const m = new Modal(app);
+		let result: "replace" | "keep" | null = null;
+		m.titleEl.setText(tr.overwriteTitle);
+		m.contentEl.createEl("p", { text: paths.length === 1 ? tr.overwriteOne : tr.overwriteMany.replace("{n}", String(paths.length)) });
+		const list = m.contentEl.createEl("ul", { cls: "xs-overwrite-list" });
+		for (const p of paths.slice(0, 8)) list.createEl("li", { text: p });
+		if (paths.length > 8) list.createEl("li", { text: "…" });
+		const pick = (r: "replace" | "keep" | null) => {
+			result = r;
+			m.close();
+		};
+		new Setting(m.contentEl)
+			.addButton((b) => b.setButtonText(tr.cancel).onClick(() => pick(null)))
+			.addButton((b) => b.setButtonText(tr.overwriteKeep).onClick(() => pick("keep")))
+			.addButton((b) => b.setButtonText(tr.overwriteReplace).setCta().onClick(() => pick("replace")));
+		m.onClose = () => resolve(result);
+		m.open();
 	});
 }

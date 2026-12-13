@@ -89,7 +89,9 @@ export class Setting {
 	constructor(public el: HTMLElement) {}
 	setName() { return this; } setDesc() { return this; } setHeading() { return this; }
 	addButton(fn: (b: any) => void) { const btn = this.el.createEl("button"); const api: any = { setButtonText: (t: string) => { btn.textContent = t; return api; }, setCta: () => api, setWarning: () => api, onClick: (cb: any) => { btn.addEventListener("click", cb); return api; } }; fn(api); return this; }
-	addText() { return this; } addToggle() { return this; } addDropdown() { return this; } addSlider() { return this; }
+	addText() { return this; } addSlider() { return this; }
+	addToggle(fn: (t: any) => void) { const cb = this.el.createEl("input", { type: "checkbox", cls: "xs-stub-toggle" }); const api: any = { setValue: (v: boolean) => { cb.checked = v; return api; }, onChange: (f: any) => { cb.addEventListener("change", () => f(cb.checked)); return api; } }; fn(api); return this; }
+	addDropdown(fn: (d: any) => void) { const sel = this.el.createEl("select"); const api: any = { addOption: (v: string, t: string) => { const o = sel.createEl("option", { text: t }); o.value = v; return api; }, setValue: (v: string) => { sel.value = v; return api; }, onChange: (f: any) => { sel.addEventListener("change", () => f(sel.value)); return api; } }; fn(api); return this; }
 }
 export type App = any;
 export type TFile = any;
@@ -108,3 +110,23 @@ export class ToggleComponent {
 (window as any).createEl = (tag: string, o?: any) => { const d = document.createElement("div"); const el = (d as any).createEl(tag, o); el.remove(); return el; };
 
 (window as any).activeDocument = document;
+
+export const MarkdownRenderer = { render: async (_app: any, md: string, el: HTMLElement) => { el.setText(md); } };
+
+export type WorkspaceLeaf = any;
+export type HoverParent = any;
+export type HoverPopover = any;
+export class FileView extends Component {
+	file: any = null;
+	app: any;
+	contentEl = document.createElement("div");
+	allowNoFile = false;
+	navigation = false;
+	constructor(public leaf: any) {
+		super();
+		this.app = leaf.app;
+		document.body.appendChild(this.contentEl);
+	}
+	onPaneMenu() {}
+}
+export class PluginSettingTab { containerEl = document.createElement("div"); constructor(public app: any, public plugin: any) {} }
