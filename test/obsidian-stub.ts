@@ -70,12 +70,24 @@ export class Menu {
 }
 export class Notice { constructor(msg: string) { console.log("[Notice]", msg); (window as any).__notices = [...((window as any).__notices ?? []), msg]; } }
 export const Platform = { isPhone: false, isMobile: false };
+// real Lucide icons (the set Obsidian uses), so screenshots look like the app
+import ICONS from "lucide-static/icon-nodes.json";
 export function setIcon(el: HTMLElement, name: string) {
-	const s = document.createElementNS("http://www.w3.org/2000/svg", "svg");
+	const NS = "http://www.w3.org/2000/svg";
+	const s = document.createElementNS(NS, "svg");
 	s.setAttribute("viewBox", "0 0 24 24"); s.setAttribute("width", "17"); s.setAttribute("height", "17");
-	const t = document.createElementNS("http://www.w3.org/2000/svg", "circle");
-	t.setAttribute("cx", "12"); t.setAttribute("cy", "12"); t.setAttribute("r", "7"); t.setAttribute("fill", "none"); t.setAttribute("stroke", "currentColor"); t.setAttribute("stroke-width", "2");
-	s.appendChild(t); s.setAttribute("data-icon", name); el.appendChild(s);
+	s.setAttribute("fill", "none"); s.setAttribute("stroke", "currentColor"); s.setAttribute("stroke-width", "2");
+	s.setAttribute("stroke-linecap", "round"); s.setAttribute("stroke-linejoin", "round"); s.setAttribute("class", "svg-icon");
+	// names from the older Lucide that Obsidian ships
+	const OLD: Record<string, any> = { bold: [["path", { d: "M6 12h9a4 4 0 0 1 0 8H7a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1h7a4 4 0 0 1 0 8" }]] };
+	const nodes = OLD[name] ?? (ICONS as any)[name];
+	if (!nodes) return; // unknown icon: nothing, like Obsidian
+	for (const [tag, attrs] of nodes) {
+		const c = document.createElementNS(NS, tag);
+		for (const k in attrs) c.setAttribute(k, attrs[k]);
+		s.appendChild(c);
+	}
+	s.setAttribute("data-icon", name); el.appendChild(s);
 }
 export function getLanguage() { return (window as any).__lang ?? "zh"; }
 export class Modal {
@@ -99,11 +111,15 @@ export type TFile = any;
 export class ToggleComponent {
 	private input: HTMLInputElement;
 	private cb: (v: boolean) => void = () => {};
+	private box: HTMLElement;
 	constructor(parent: HTMLElement) {
-		this.input = parent.createEl("input", { type: "checkbox", cls: "xs-stub-toggle" });
-		this.input.addEventListener("change", () => this.cb(this.input.checked));
+		this.box = parent.createDiv({ cls: "checkbox-container" });
+		this.input = this.box.createEl("input", { type: "checkbox", cls: "xs-stub-toggle" });
+		this.input.style.display = "none";
+		this.input.addEventListener("change", () => { this.box.toggleClass("is-enabled", this.input.checked); this.cb(this.input.checked); });
+		this.box.addEventListener("click", () => { this.input.checked = !this.input.checked; this.input.dispatchEvent(new Event("change")); });
 	}
-	setValue(v: boolean) { this.input.checked = v; return this; }
+	setValue(v: boolean) { this.input.checked = v; this.box.toggleClass("is-enabled", v); return this; }
 	onChange(cb: (v: boolean) => void) { this.cb = cb; return this; }
 }
 

@@ -1,8 +1,24 @@
 <!doctype html><html><head><meta charset="utf-8">
 <style>
-:root{--background-primary:#fff;--background-secondary:#f6f6f7;--background-modifier-border:#e3e3e3;--background-modifier-hover:rgba(0,0,0,.06);--background-modifier-active-hover:rgba(0,0,0,.09);--interactive-accent:#7c5cff;--text-normal:#222;--text-muted:#666;--text-faint:#999;--text-on-accent:#fff;--icon-color:#555;--radius-s:4px;--radius-m:8px;--font-ui-small:13px;--font-ui-smaller:12px;--font-ui-medium:15px;--shadow-s:0 1px 2px rgba(0,0,0,.1)}
-html,body{margin:0;height:100%;font-family:-apple-system,"Segoe UI",sans-serif}
+/* approximation of Obsidian's default theme variables and control styles */
+body.theme-light{--background-primary:#fff;--background-primary-alt:#fafafa;--background-secondary:#f6f6f6;--background-secondary-alt:#fcfcfc;--background-modifier-border:#e0e0e0;--background-modifier-border-hover:#d4d4d4;--background-modifier-form-field:#fff;--background-modifier-hover:rgba(0,0,0,.067);--background-modifier-active-hover:rgba(138,92,245,.15);--interactive-normal:#fff;--interactive-hover:#f2f3f5;--interactive-accent:#8a5cf5;--interactive-accent-hover:#7a4ff0;--text-normal:#222;--text-muted:#5c5c5c;--text-faint:#ababab;--text-on-accent:#fff;--text-error:#e93147;--icon-color:#5c5c5c;--icon-color-hover:#222;--input-shadow:inset 0 0 0 1px rgba(0,0,0,.12),0 1px 1px rgba(0,0,0,.05);color-scheme:light}
+body.theme-dark{--background-primary:#1e1e1e;--background-primary-alt:#242424;--background-secondary:#262626;--background-secondary-alt:#363636;--background-modifier-border:#363636;--background-modifier-border-hover:#3f3f3f;--background-modifier-form-field:#262626;--background-modifier-hover:rgba(255,255,255,.075);--background-modifier-active-hover:rgba(138,92,245,.15);--interactive-normal:#363636;--interactive-hover:#3f3f3f;--interactive-accent:#8a5cf5;--interactive-accent-hover:#9771f6;--text-normal:#dadada;--text-muted:#b3b3b3;--text-faint:#666;--text-on-accent:#fff;--text-error:#fb464c;--icon-color:#b3b3b3;--icon-color-hover:#dadada;--input-shadow:inset 0 .5px .5px .5px rgba(255,255,255,.09),0 2px 4px 0 rgba(0,0,0,.15),0 1px 1.5px 0 rgba(0,0,0,.1),0 1px 2px 0 rgba(0,0,0,.2),0 0 0 0 transparent;color-scheme:dark}
+:root{--radius-s:4px;--radius-m:8px;--font-ui-small:13px;--font-ui-smaller:12px;--font-ui-medium:15px;--font-text:-apple-system,"Segoe UI",sans-serif;--font-monospace:ui-monospace,Menlo,monospace}
+html,body{margin:0;height:100%;font-family:-apple-system,"Segoe UI","Noto Sans CJK SC",sans-serif;background:var(--background-primary);color:var(--text-normal)}
 #host{height:100vh}
+input[type=text],input[type=number],input[type=search],textarea,select.dropdown{background:var(--background-modifier-form-field);color:var(--text-normal);border:1px solid var(--background-modifier-border);border-radius:var(--radius-s);padding:4px 8px;height:30px;box-sizing:border-box;font:inherit}
+textarea{height:auto}
+select.dropdown{box-shadow:var(--input-shadow);border:none;padding-right:24px}
+button{background:var(--interactive-normal);color:var(--text-normal);border:none;border-radius:var(--radius-s);box-shadow:var(--input-shadow);padding:4px 12px;height:30px;font:inherit;cursor:pointer}
+button.mod-cta{background:var(--interactive-accent);color:var(--text-on-accent)}
+button.mod-warning{background:var(--text-error);color:#fff}
+.clickable-icon{color:var(--icon-color);cursor:pointer}
+.clickable-icon:hover{background:var(--background-modifier-hover);color:var(--icon-color-hover)}
+.checkbox-container{width:34px;height:18px;border-radius:9px;background:var(--background-modifier-border-hover);position:relative;cursor:pointer}
+.checkbox-container.is-enabled{background:var(--interactive-accent)}
+.checkbox-container::after{content:"";position:absolute;top:2px;left:2px;width:14px;height:14px;border-radius:50%;background:#fff;transition:left .15s}
+.checkbox-container.is-enabled::after{left:18px}
+kbd{font-family:var(--font-monospace);background:var(--background-secondary);border-radius:3px;padding:1px 4px}
 </style>
 <link rel="stylesheet" href="harness.css"></head>
-<body><div id="host"></div><script src="harness.js"></script></body></html>
+<body class="theme-light"><div id="host"></div><script>if(location.search.includes('dark'))document.body.className='theme-dark'</script><script src="harness.js"></script></body></html>

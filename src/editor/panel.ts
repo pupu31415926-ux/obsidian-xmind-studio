@@ -1,4 +1,4 @@
-import { Platform, setIcon, ToggleComponent } from "obsidian";
+import { Platform, ToggleComponent } from "obsidian";
 import type { MindMapEditor } from "./editor";
 import { t, bare, fmtT, themeName, structureName, markerGroupName } from "../i18n";
 import { THEMES, parseColor, lineToXMind, shapeToXMind, type ShapeKind, type LineKind } from "../render/themes";
@@ -7,6 +7,7 @@ import { STRUCTURES } from "../render/layout";
 import { svgEl } from "../render/svg";
 import { noteMarkdown, setNoteMarkdown } from "../model/notes";
 import { markdownShortcuts } from "./modals";
+import { setIconFallback } from "./util";
 import type { XBoundary } from "../model/types";
 
 type Tab = "style" | "topic";
@@ -29,6 +30,22 @@ export class FormatPanel {
 
 	private applyWidth(): void {
 		this.root.setCssProps({ "--xs-panel-width": `${this.width}px` });
+		this.fitSections();
+	}
+
+	/**
+	 * Cards normally put labels beside their controls. When a card's longest label
+	 * would take too much of the width (narrow panel, long words in some languages),
+	 * the labels go above the controls instead of being broken mid-word.
+	 */
+	private fitSections(): void {
+		for (const sec of Array.from(this.el.querySelectorAll<HTMLElement>(".xs-panel-section"))) {
+			const labels = Array.from(sec.querySelectorAll<HTMLElement>(":scope > .xs-panel-row > .xs-panel-label"));
+			if (!labels.length) continue;
+			sec.removeClass("is-stacked");
+			const widest = Math.max(...labels.map((l) => l.scrollWidth));
+			if (widest > sec.clientWidth * 0.34) sec.addClass("is-stacked");
+		}
 	}
 
 	/** Drag the left edge to resize the panel; double-click resets it. */
@@ -70,15 +87,20 @@ export class FormatPanel {
 
 	refresh(): void {
 		if (!this.visible || !this.ed.wb) return;
+		this.closePalette();
 		const el = this.el;
 		const scroll = el.scrollTop;
 		el.empty();
 		window.requestAnimationFrame(() => (el.scrollTop = scroll));
 		const ed = this.ed;
-		if (ed.selRel) return this.relationshipPanel(ed.selRel);
-		if (ed.selBoundary) return this.boundaryPanel();
-		if (ed.selSummary) return this.summaryPanel();
-		if (!ed.sel.size) return this.mapPanel();
+		if (ed.selRel || ed.selBoundary || ed.selSummary || !ed.sel.size) {
+			if (ed.selRel) this.relationshipPanel(ed.selRel);
+			else if (ed.selBoundary) this.boundaryPanel();
+			else if (ed.selSummary) this.summaryPanel();
+			else this.mapPanel();
+			this.fitSections();
+			return;
+		}
 		const tabs = el.createDiv({ cls: "xs-panel-tabs" });
 		const mk = (id: Tab, label: string) => {
 			const b = tabs.createDiv({ cls: "xs-panel-tab" + (this.tab === id ? " is-active" : ""), text: label });
@@ -92,49 +114,164 @@ export class FormatPanel {
 		if (ed.sel.size > 1) el.createDiv({ cls: "xs-panel-note", text: fmtT(t().selectMultiple, { n: ed.sel.size }) });
 		if (this.tab === "style") this.stylePanel();
 		else this.topicPanel();
+		this.fitSections();
 	}
 
 	/* ---------------- helpers ---------------- */
 
-	private section(title: string): HTMLElement {
+	/** A titled card that groups related settings. */
+	private section(title: string, icon?: string): HTMLElement {
 		const s = this.el.createDiv({ cls: "xs-panel-section" });
-		s.createDiv({ cls: "xs-panel-heading", text: title });
+		const h = s.createDiv({ cls: "xs-panel-heading" });
+		if (icon) setIconFallback(h.createSpan({ cls: "xs-panel-heading-icon" }), [icon], "");
+		h.createSpan({ text: title });
 		return s;
 	}
 
+	/** A "label | control" row; returns the control cell. */
 	private row(parent: HTMLElement, label: string): HTMLElement {
 		const r = parent.createDiv({ cls: "xs-panel-row" });
 		r.createDiv({ cls: "xs-panel-label", text: label });
 		return r.createDiv({ cls: "xs-panel-control" });
 	}
 
-	private select(parent: HTMLElement, options: [string, string][], value: string, onChange: (v: string) => void): HTMLSelectElement {
-		const s = parent.createEl("select", { cls: "dropdown xs-select" });
+	private select(parent: HTMLElement, options: [string, string][], value: string, onChange: (v: string) => void, cls = ""): HTMLSelectElement {
+		const s = parent.createEl("select", { cls: `dropdown xs-select ${cls}` });
 		for (const [v, label] of options) s.createEl("option", { value: v, text: label });
 		s.value = value;
 		s.addEventListener("change", () => onChange(s.value));
 		return s;
 	}
 
-	private color(parent: HTMLElement, value: string, onChange: (v: string | null) => void, allowNone = true): void {
-		const wrap = parent.createDiv({ cls: "xs-color" });
-		const input = wrap.createEl("input", { type: "color", cls: "xs-color-input" });
-		input.value = toHex(value) ?? "#ffffff";
-		wrap.toggleClass("is-none", value === "none" || value === "transparent");
-		input.addEventListener("change", () => onChange(input.value.toUpperCase()));
-		if (allowNone) {
-			const none = wrap.createDiv({ cls: "xs-mini-btn clickable-icon", attr: { "aria-label": t().none } });
-			setIcon(none, "ban");
-			none.addEventListener("click", () => onChange("none"));
-		}
-		const reset = wrap.createDiv({ cls: "xs-mini-btn clickable-icon", attr: { "aria-label": t().default } });
-		setIcon(reset, "rotate-ccw");
-		reset.addEventListener("click", () => onChange(null));
+	/**
+	 * Colour field: a swatch with the colour's code that opens a palette
+	 * (theme colours, standard colours, none / default / custom).
+	 */
+	private color(parent: HTMLElement, value: string, onChange: (v: string | null) => void, allowNone = true, custom = true): void {
+		const tr = t();
+		const isNone = value === "none" || value === "transparent";
+		const hex = isNone ? null : toHex(value);
+		const field = parent.createDiv({ cls: "xs-color-field", attr: { role: "button", tabindex: "0", "aria-haspopup": "dialog" } });
+		const sw = field.createDiv({ cls: "xs-swatch" + (isNone ? " is-none" : "") });
+		if (hex) sw.setCssProps({ "--xs-swatch": hex });
+		field.createSpan({ cls: "xs-color-code", text: isNone ? tr.none : (hex ?? "").toUpperCase() });
+		if (!custom && !isNone) field.createSpan({ cls: "xs-color-default", text: tr.default });
+		setIconFallback(field.createSpan({ cls: "xs-color-chevron" }), ["chevron-down"], "");
+		// native picker for "Custom…"; kept in the field so it survives the palette closing
+		const native = field.createEl("input", { type: "color", cls: "xs-color-native", attr: { tabindex: "-1", "aria-hidden": "true" } });
+		native.value = hex ?? "#ffffff";
+		native.addEventListener("change", () => onChange(native.value.toUpperCase()));
+		const open = () => this.openPalette(field, hex, isNone, allowNone, onChange, native);
+		field.addEventListener("click", (e) => {
+			if (e.target === native) return;
+			open();
+		});
+		field.addEventListener("keydown", (e) => {
+			if (e.key === "Enter" || e.key === " ") {
+				e.preventDefault();
+				open();
+			}
+		});
 	}
 
-	private toggle(parent: HTMLElement, icon: string, label: string, active: boolean, onClick: () => void): void {
-		const b = parent.createDiv({ cls: "xs-toggle-btn clickable-icon" + (active ? " is-active" : ""), attr: { "aria-label": label } });
-		setIcon(b, icon);
+	private popover: { el: HTMLElement; anchor: HTMLElement; cleanup: () => void } | null = null;
+
+	private closePalette(): void {
+		this.popover?.cleanup();
+		this.popover = null;
+	}
+
+	private openPalette(anchor: HTMLElement, current: string | null, isNone: boolean, allowNone: boolean, onChange: (v: string | null) => void, native: HTMLInputElement): void {
+		// a second click on the same field closes its palette
+		const wasOpenHere = this.popover?.anchor === anchor;
+		this.closePalette();
+		if (wasOpenHere) return;
+		const tr = t();
+		const pop = this.root.createDiv({ cls: "xs-palette", attr: { role: "dialog", "aria-label": tr.colorLabel } });
+		anchor.addClass("is-open");
+		const pick = (v: string | null) => {
+			this.closePalette();
+			onChange(v);
+		};
+		const swatches = (title: string, colors: string[]) => {
+			if (!colors.length) return;
+			pop.createDiv({ cls: "xs-palette-title", text: title });
+			const grid = pop.createDiv({ cls: "xs-palette-grid" });
+			for (const c of colors) {
+				const b = grid.createDiv({ cls: "xs-palette-swatch", attr: { role: "button", tabindex: "0", "aria-label": c.toUpperCase() } });
+				b.setCssProps({ "--xs-swatch": c });
+				if (current && c.toLowerCase() === current.toLowerCase()) b.addClass("is-active");
+				b.addEventListener("click", () => pick(c.toUpperCase()));
+				b.addEventListener("keydown", (e) => {
+					if (e.key === "Enter" || e.key === " ") {
+						e.preventDefault();
+						pick(c.toUpperCase());
+					}
+				});
+			}
+		};
+		const themeColors = [...new Set((this.ed.layout?.theme.branchColors ?? []).map((c) => toHex(c) ?? c))].slice(0, 8);
+		swatches(tr.themeColors, themeColors);
+		swatches(tr.standardColors, PALETTE);
+		const actions = pop.createDiv({ cls: "xs-palette-actions" });
+		const action = (icon: string, label: string, fn: () => void, active = false) => {
+			const b = actions.createDiv({ cls: "xs-palette-action" + (active ? " is-active" : ""), attr: { role: "button", tabindex: "0" } });
+			setIconFallback(b.createSpan(), [icon], "");
+			b.createSpan({ text: label });
+			b.addEventListener("click", fn);
+		};
+		if (allowNone) action("ban", tr.none, () => pick("none"), isNone);
+		action("rotate-ccw", tr.default, () => pick(null));
+		action("pipette", tr.customColor, () => {
+			this.closePalette();
+			native.click();
+		});
+
+		// place under the field, or above it when there is no room below
+		const rootBox = this.root.getBoundingClientRect();
+		const a = anchor.getBoundingClientRect();
+		const ph = pop.offsetHeight;
+		const below = a.bottom - rootBox.top + 6;
+		const top = below + ph > rootBox.height - 8 ? Math.max(8, a.top - rootBox.top - ph - 6) : below;
+		pop.setCssProps({ "--xs-pop-top": `${Math.round(top)}px` });
+
+		const doc = this.root.ownerDocument;
+		const onDown = (e: PointerEvent) => {
+			const tgt = e.target as Node | null;
+			if (tgt && (pop.contains(tgt) || anchor.contains(tgt))) return;
+			this.closePalette();
+		};
+		const onKey = (e: KeyboardEvent) => {
+			if (e.key !== "Escape") return;
+			e.stopPropagation();
+			this.closePalette();
+			anchor.focus();
+		};
+		doc.addEventListener("pointerdown", onDown, true);
+		doc.addEventListener("keydown", onKey, true);
+		this.popover = {
+			el: pop,
+			anchor,
+			cleanup: () => {
+				doc.removeEventListener("pointerdown", onDown, true);
+				doc.removeEventListener("keydown", onKey, true);
+				anchor.removeClass("is-open");
+				pop.remove();
+			},
+		};
+		// keyboard users land on the current colour (or the palette itself)
+		pop.setAttr("tabindex", "-1");
+		(pop.querySelector<HTMLElement>(".xs-palette-swatch.is-active") ?? pop).focus({ preventScroll: true });
+	}
+
+	/** A group of icon buttons that reads as one segmented control. */
+	private segment(parent: HTMLElement): HTMLElement {
+		return parent.createDiv({ cls: "xs-seg" });
+	}
+
+	private toggle(parent: HTMLElement, icons: string | string[], label: string, active: boolean, onClick: () => void): void {
+		const b = parent.createDiv({ cls: "xs-seg-btn" + (active ? " is-active" : ""), attr: { "aria-label": label, role: "button", "aria-pressed": String(active) } });
+		setIconFallback(b, Array.isArray(icons) ? icons : [icons], label);
 		b.addEventListener("click", onClick);
 	}
 
@@ -156,13 +293,13 @@ export class FormatPanel {
 	private mapPanel(): void {
 		const ed = this.ed;
 		const tr = t();
-		const cv = this.section(tr.canvasSection);
+		const cv = this.section(tr.canvasSection, "layout-template");
 		this.color(this.row(cv, tr.background), ed.layout.theme.background, (v) => ed.setBackground(v === "none" ? null : v), false);
 		this.switchRow(cv, tr.dotGrid, ed.host.showGrid(), (v) => ed.setGrid(v));
 		this.switchRow(cv, tr.compactLayout, ed.layoutFlag("compact"), (v) => ed.setLayoutFlag("compact", v));
 		this.switchRow(cv, tr.equalWidth, ed.layoutFlag("equal-width"), (v) => ed.setLayoutFlag("equal-width", v));
 
-		const s = this.section(t().theme);
+		const s = this.section(t().theme, "palette");
 		const grid = s.createDiv({ cls: "xs-theme-grid" });
 		const cur = ed.currentThemeId();
 		for (const th of THEMES) {
@@ -185,7 +322,7 @@ export class FormatPanel {
 			card.addEventListener("click", () => ed.setTheme(th.id));
 		}
 
-		const st = this.section(t().structure);
+		const st = this.section(t().structure, "git-fork");
 		const root = ed.sheet.rootTopic;
 		this.select(
 			st,
@@ -200,14 +337,14 @@ export class FormatPanel {
 			},
 		);
 
-		const sh = this.section(t().sheetName);
+		const sh = this.section(t().sheetName, "file");
 		const input = sh.createEl("input", { type: "text", cls: "xs-input", value: ed.sheet.title });
 		input.addEventListener("change", () => {
 			const v = input.value.trim();
 			if (v && v !== ed.sheet.title) ed.mutate(() => (ed.sheet.title = v), { sheets: true });
 		});
 
-		const help = this.section(t().shortcutsTitle);
+		const help = this.section(t().shortcutsTitle, "keyboard");
 		const list = help.createDiv({ cls: "xs-shortcuts" });
 		const mod = Platform.isMacOS ? "⌘" : "Ctrl";
 		const items: [string, string][] = [
@@ -247,10 +384,11 @@ export class FormatPanel {
 		const n = id ? ed.layout.nodes.get(id) : undefined;
 		if (!n) return;
 		const props = n.topic.style?.properties ?? {};
+		const has = (k: string) => props[k] !== undefined;
 		const tr = t();
 
 		if (n.kind !== "summary") {
-			const st = this.section(tr.structure);
+			const st = this.section(tr.structure, "git-fork");
 			const isRoot = n.kind === "root";
 			const opts: [string, string][] = [];
 			if (!isRoot) opts.push(["", tr.default]);
@@ -258,73 +396,87 @@ export class FormatPanel {
 			this.select(st, opts, n.topic.structureClass ?? "", (v) => (v ? ed.setStructure(v) : ed.clearStructure()));
 		}
 
-		const shape = this.section(tr.shape);
+		// shape: outline, fill, border colour + thickness
+		const shape = this.section(tr.shape, "shapes");
 		const shapeOpts: [string, string][] = (["roundedRect", "rect", "capsule", "ellipse", "diamond", "hexagon", "parallelogram", "underline", "none"] as ShapeKind[]).map((k) => [k, tr.shapes[k]]);
 		this.select(this.row(shape, tr.shape), shapeOpts, n.style.shape, (v) => ed.setStyleProp("shape-class", shapeToXMind(v as ShapeKind)));
-		this.color(this.row(shape, tr.fill), n.style.shape === "underline" ? "none" : n.fill, (v) => ed.setStyleProp("svg:fill", v));
-		this.color(this.row(shape, tr.border), n.style.borderWidth > 0 ? n.border : "none", (v) => {
-			if (v && v !== "none" && !(n.style.borderWidth > 0)) {
-				ed.setStyleProp("border-line-width", "2pt");
-			}
+		this.color(this.row(shape, tr.fill), n.style.shape === "underline" ? "none" : n.fill, (v) => ed.setStyleProp("svg:fill", v), true, has("svg:fill"));
+		const br = this.row(shape, tr.border);
+		br.addClass("is-pair");
+		this.color(br, n.style.borderWidth > 0 ? n.border : "none", (v) => {
+			if (v && v !== "none" && !(n.style.borderWidth > 0)) ed.setStyleProp("border-line-width", "2pt");
 			ed.setStyleProp("border-line-color", v);
-		});
+		}, true, has("border-line-color"));
 		this.select(
-			this.row(shape, tr.borderWidth),
-			["0", "1", "1.5", "2", "3", "4"].map((w) => [w, w === "0" ? tr.none : `${w}`]),
+			br,
+			["0", "1", "1.5", "2", "3", "4"].map((w) => [w, w === "0" ? tr.none : `${w} pt`]),
 			String(n.style.borderWidth),
 			(v) => ed.setStyleProp("border-line-width", `${v}pt`),
-		);
+			"xs-select-narrow",
+		).setAttr("aria-label", tr.borderWidth);
 
-		const size = this.section(tr.width);
+		// width
+		const size = this.section(tr.width, "move-horizontal");
 		const wr = this.row(size, tr.width);
-		const num = wr.createEl("input", { type: "number", cls: "xs-input xs-width-input", attr: { min: "24", max: "2000", step: "10" } });
+		const numWrap = wr.createDiv({ cls: "xs-num" });
+		const num = numWrap.createEl("input", { type: "number", cls: "xs-input xs-width-input", attr: { min: "24", max: "2000", step: "10", "aria-label": tr.width } });
 		num.value = String(Math.round(n.textW));
 		num.addEventListener("change", () => {
 			const v = parseInt(num.value, 10);
 			if (!isNaN(v)) ed.setTopicWidth([...ed.sel], v);
 		});
-		wr.createSpan({ cls: "xs-unit", text: "px" });
-		const auto = wr.createEl("button", { cls: "xs-btn xs-auto-btn" + (n.fixedWidth ? "" : " is-active"), text: tr.autoWidthShort, attr: { "aria-label": tr.autoWidth } });
+		numWrap.createSpan({ cls: "xs-unit", text: "px" });
+		const autoSeg = this.segment(wr);
+		const auto = autoSeg.createDiv({ cls: "xs-seg-btn xs-seg-text xs-auto-btn" + (n.fixedWidth ? "" : " is-active"), text: tr.autoWidthShort, attr: { "aria-label": tr.autoWidth, role: "button" } });
 		auto.addEventListener("click", () => ed.setTopicWidth([...ed.sel], null));
 		size.createDiv({ cls: "xs-panel-hint", text: tr.resizeHint });
 		if (n.kind === "attached" && n.parent && n.parent.children.length > 1) {
-			const er = size.createDiv({ cls: "xs-btn-row" });
-			this.button(er, tr.equalizeSiblings, () => ed.equalizeSiblings());
+			this.button(size, tr.equalizeSiblings, () => ed.equalizeSiblings(), "xs-btn-block");
 		}
 
-		const text = this.section(tr.textSection);
+		// text
+		const text = this.section(tr.textSection, "type");
 		const sizes = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48];
 		if (!sizes.includes(n.style.fontSize)) sizes.push(n.style.fontSize);
 		sizes.sort((a, b) => a - b);
-		this.select(this.row(text, tr.fontSize), sizes.map((s) => [String(s), String(s)]), String(n.style.fontSize), (v) => ed.setStyleProp("fo:font-size", `${v}pt`));
-		const toggles = this.row(text, "");
+		const fr = this.row(text, tr.fontSize);
+		fr.addClass("is-pair");
+		this.select(fr, sizes.map((s) => [String(s), String(s)]), String(n.style.fontSize), (v) => ed.setStyleProp("fo:font-size", `${v}pt`), "xs-select-narrow");
+		const fmt = this.segment(fr);
 		const bold = n.style.fontWeight === "bold" || parseInt(n.style.fontWeight, 10) >= 600;
-		this.toggle(toggles, "bold", tr.bold, bold, () => ed.setStyleProp("fo:font-weight", bold ? "normal" : "bold"));
+		this.toggle(fmt, "bold", tr.bold, bold, () => ed.setStyleProp("fo:font-weight", bold ? "normal" : "bold"));
 		const italic = n.style.fontStyle === "italic";
-		this.toggle(toggles, "italic", tr.italic, italic, () => ed.setStyleProp("fo:font-style", italic ? "normal" : "italic"));
+		this.toggle(fmt, "italic", tr.italic, italic, () => ed.setStyleProp("fo:font-style", italic ? "normal" : "italic"));
 		const strike = n.style.textDecoration.includes("line-through");
-		this.toggle(toggles, "strikethrough", tr.strike, strike, () => ed.setStyleProp("fo:text-decoration", strike ? "none" : "line-through"));
-		const alignRow = this.row(text, tr.align);
+		this.toggle(fmt, "strikethrough", tr.strike, strike, () => ed.setStyleProp("fo:text-decoration", strike ? "none" : "line-through"));
+		const alignSeg = this.segment(this.row(text, tr.align));
+		alignSeg.addClass("is-fill");
 		const al = n.style.textAlign;
-		this.toggle(alignRow, "align-left", tr.alignLeft, al === "left", () => ed.setTextAlign("left"));
-		this.toggle(alignRow, "align-center", tr.alignCenter, al === "center", () => ed.setTextAlign("center"));
-		this.toggle(alignRow, "align-right", tr.alignRight, al === "right", () => ed.setTextAlign("right"));
-		this.color(this.row(text, tr.textColor), n.text, (v) => ed.setStyleProp("fo:color", v), false);
+		this.toggle(alignSeg, ["align-left", "text-align-start"], tr.alignLeft, al === "left", () => ed.setTextAlign("left"));
+		this.toggle(alignSeg, ["align-center", "text-align-center"], tr.alignCenter, al === "center", () => ed.setTextAlign("center"));
+		this.toggle(alignSeg, ["align-right", "text-align-end"], tr.alignRight, al === "right", () => ed.setTextAlign("right"));
+		this.color(this.row(text, tr.colorLabel), n.text, (v) => ed.setStyleProp("fo:color", v), false, has("fo:color"));
 
-		const line = this.section(tr.line);
+		// branch line
+		const line = this.section(tr.line, "spline");
 		const lineOpts: [string, string][] = (["curve", "straight", "elbow", "roundedElbow"] as LineKind[]).map((k) => [k, tr.lines[k]]);
-		this.select(this.row(line, tr.lineStyle), lineOpts, n.style.lineClass, (v) => ed.setStyleProp("line-class", lineToXMind(v as LineKind)));
-		this.color(this.row(line, tr.line), n.line, (v) => ed.setStyleProp("line-color", v), false);
+		this.select(this.row(line, tr.styleLabel), lineOpts, n.style.lineClass, (v) => ed.setStyleProp("line-class", lineToXMind(v as LineKind)));
+		const lr = this.row(line, tr.colorLabel);
+		lr.addClass("is-pair");
+		this.color(lr, n.line, (v) => ed.setStyleProp("line-color", v), false, has("line-color"));
 		this.select(
-			this.row(line, tr.lineWidth),
-			["1", "1.5", "2", "3", "4", "5"].map((w) => [w, w]),
+			lr,
+			["1", "1.5", "2", "3", "4", "5"].map((w) => [w, `${w} pt`]),
 			String(n.style.lineWidth),
 			(v) => ed.setStyleProp("line-width", `${v}pt`),
-		);
+			"xs-select-narrow",
+		).setAttr("aria-label", tr.lineWidth);
 
 		if (Object.keys(props).length) {
-			const r = this.el.createDiv({ cls: "xs-panel-section" });
-			this.button(r, tr.resetStyle, () => ed.resetStyle(), "mod-warning");
+			const foot = this.el.createDiv({ cls: "xs-panel-footer" });
+			const b = this.button(foot, tr.resetStyle, () => ed.resetStyle(), "xs-btn-block xs-btn-danger");
+			setIconFallback(b.createSpan({ cls: "xs-btn-icon" }), ["rotate-ccw"], "");
+			b.prepend(b.lastChild as Node);
 		}
 	}
 
@@ -338,7 +490,7 @@ export class FormatPanel {
 		if (!topic) return;
 		const tr = t();
 
-		const note = this.section(tr.note);
+		const note = this.section(tr.note, "sticky-note");
 		const ta = note.createEl("textarea", { cls: "xs-textarea", placeholder: tr.noteHint });
 		ta.value = noteMarkdown(topic);
 		ta.addEventListener("keydown", (e) => {
@@ -356,11 +508,11 @@ export class FormatPanel {
 		this.button(nr, tr.noteOpenEditor, () => void ed.editNoteFor(id));
 		note.createDiv({ cls: "xs-panel-hint", text: tr.noteMarkdownHint });
 
-		const labels = this.section(tr.labels);
+		const labels = this.section(tr.labels, "tag");
 		const li = labels.createEl("input", { type: "text", cls: "xs-input", placeholder: tr.labelsHint, value: (topic.labels ?? []).join(", ") });
 		li.addEventListener("change", () => ed.setLabels([...ed.sel], li.value));
 
-		const link = this.section(bare(tr.hyperlink));
+		const link = this.section(bare(tr.hyperlink), "link");
 		const lk = link.createEl("input", { type: "text", cls: "xs-input", placeholder: tr.linkHint, value: topic.href ?? "" });
 		lk.addEventListener("change", () => ed.setLink(id, lk.value));
 		const lr = link.createDiv({ cls: "xs-btn-row" });
@@ -371,7 +523,7 @@ export class FormatPanel {
 		});
 		if (topic.href) this.button(lr, tr.openLink, () => ed.followLink(topic.href as string));
 
-		const mk = this.section(tr.markers);
+		const mk = this.section(tr.markers, "flag");
 		const active = new Set((topic.markers ?? []).map((m) => m.markerId));
 		for (const g of MARKER_GROUPS) {
 			const row = mk.createDiv({ cls: "xs-marker-row" });
@@ -386,14 +538,14 @@ export class FormatPanel {
 		}
 		if (active.size) this.button(mk, tr.clearMarkers, () => ed.clearMarkers());
 
-		const img = this.section(tr.image);
+		const img = this.section(tr.image, "image");
 		const ir = img.createDiv({ cls: "xs-btn-row" });
 		if (topic.image) {
 			const w = topic.image.width ?? 160;
 			const slider = img.createEl("input", { type: "range", cls: "xs-range", attr: { min: "24", max: "1200", step: "4" } });
 			slider.value = String(w);
 			slider.addEventListener("change", () => ed.setImageSize(id, parseInt(slider.value, 10)));
-			this.button(ir, tr.removeImage, () => ed.removeImage(), "mod-warning");
+			this.button(ir, tr.removeImage, () => ed.removeImage(), "xs-btn-danger");
 		}
 		this.button(ir, tr.fromVault, () => void ed.insertImageFromVault());
 		this.button(ir, tr.fromComputer, () => ed.insertImageFromComputer());
@@ -406,7 +558,7 @@ export class FormatPanel {
 		const rel = ed.sheet.relationships?.find((r) => r.id === relId);
 		if (!rel) return;
 		const tr = t();
-		const s = this.section(bare(tr.relationship));
+		const s = this.section(bare(tr.relationship), "arrow-up-right");
 		const title = s.createEl("input", { type: "text", cls: "xs-input", value: rel.title ?? "", placeholder: tr.title });
 		title.addEventListener("change", () =>
 			ed.mutate(() => {
@@ -427,8 +579,9 @@ export class FormatPanel {
 		this.color(this.row(s, tr.line), props["line-color"] ?? ed.layout.theme.relationship.color, (v) => setProp("line-color", v), false);
 		this.select(this.row(s, tr.lineWidth), ["1", "1.5", "2", "3", "4"].map((w) => [w, w]), String(parseFloat(props["line-width"] ?? "") || ed.layout.theme.relationship.width), (v) => setProp("line-width", `${v}pt`));
 		const dashed = (props["line-pattern"] ?? (ed.layout.theme.relationship.dash ? "dash" : "solid")) === "dash";
-		const tg = this.row(s, tr.dashed);
-		this.toggle(tg, "more-horizontal", tr.dashed, dashed, () => setProp("line-pattern", dashed ? "solid" : "dash"));
+		const tg = this.segment(this.row(s, tr.dashed));
+		this.toggle(tg, "minus", tr.solid, !dashed, () => setProp("line-pattern", "solid"));
+		this.toggle(tg, "more-horizontal", tr.dashed, dashed, () => setProp("line-pattern", "dash"));
 		const br = s.createDiv({ cls: "xs-btn-row" });
 		this.button(br, tr.default, () =>
 			ed.mutate(() => {
@@ -436,7 +589,7 @@ export class FormatPanel {
 				if (r) delete r.controlPoints;
 			}),
 		);
-		this.button(br, tr.delete, () => ed.deleteSelection(), "mod-warning");
+		this.button(br, tr.delete, () => ed.deleteSelection(), "xs-btn-danger");
 	}
 
 	private boundaryPanel(): void {
@@ -447,7 +600,7 @@ export class FormatPanel {
 		const b = owner?.boundaries?.find((x) => x.id === sb.id);
 		if (!b) return;
 		const tr = t();
-		const s = this.section(bare(tr.addBoundary));
+		const s = this.section(bare(tr.addBoundary), "square-dashed");
 		const title = s.createEl("input", { type: "text", cls: "xs-input", value: b.title ?? "", placeholder: tr.title });
 		const edit = (fn: (x: XBoundary) => void) =>
 			ed.mutate(() => {
@@ -475,12 +628,12 @@ export class FormatPanel {
 				}
 			}),
 		false);
-		this.button(s, tr.delete, () => ed.deleteSelection(), "mod-warning");
+		this.button(s, tr.delete, () => ed.deleteSelection(), "xs-btn-danger");
 	}
 
 	private summaryPanel(): void {
-		const s = this.section(t().summary);
-		this.button(s, t().delete, () => this.ed.deleteSelection(), "mod-warning");
+		const s = this.section(t().summary, "brackets");
+		this.button(s, t().delete, () => this.ed.deleteSelection(), "xs-btn-danger");
 	}
 }
 
@@ -493,3 +646,10 @@ function toHex(c: string): string | null {
 function clampWidth(w: number): number {
 	return Math.max(220, Math.min(560, Math.round(w || 280)));
 }
+
+/** Standard palette: neutrals, vivid colours, light tints. */
+const PALETTE = [
+	"#FFFFFF", "#F3F4F6", "#D1D5DB", "#9CA3AF", "#6B7280", "#374151", "#1F2937", "#000000",
+	"#EF4444", "#F97316", "#F59E0B", "#EAB308", "#22C55E", "#14B8A6", "#3B82F6", "#8B5CF6",
+	"#FEE2E2", "#FFEDD5", "#FEF3C7", "#FEF9C3", "#DCFCE7", "#CCFBF1", "#DBEAFE", "#EDE9FE",
+];
