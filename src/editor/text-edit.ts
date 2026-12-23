@@ -1,23 +1,77 @@
+import { Platform } from "obsidian";
 import type { MindMapEditor } from "./editor";
 
-/** Edits a topic in place: the topic grows live as you type, like XMind. */
-export function startEdit(ed: MindMapEditor, id: string, initial?: string, selectAll = false): void {
+/*
+ * Input methods (Chinese, Japanese, Korean, dead keys…) only work while a text field has the
+ * keyboard. While topics are selected, an invisible one inside the canvas has it: ordinary keys
+ * bubble up to the canvas as shortcuts, and as soon as text arrives in the field, that same field
+ * becomes the topic's editor. It is never replaced or refocused, so a composition that has just
+ * begun carries on and no keystroke is lost.
+ */
+
+export function createImeInput(ed: MindMapEditor): void {
+	// a focused text field would open the on-screen keyboard on phones and tablets
+	if (Platform.isMobile) return;
+	const ta = ed.overlay.createEl("textarea", { cls: "xs-ime-input", attr: { "aria-label": "XMind Studio", rows: "1" } });
+	ta.spellcheck = false;
+	ed.ime = ta;
+	const begin = () => {
+		if (ed.ime !== ta) return;
+		const id = ed.primary();
+		if (!id || ed.painter || ed.relFrom || ed.drag.kind !== "none") return;
+		startEdit(ed, id, ta.value, false, ta);
+	};
+	ta.addEventListener("compositionstart", begin);
+	ta.addEventListener("input", (e) => {
+		if (ed.ime !== ta) return;
+		begin();
+		// nothing selected to write into
+		if (ed.ime === ta && !(e as InputEvent).isComposing) ta.value = "";
+	});
+	ta.addEventListener("compositionend", () => {
+		if (ed.ime === ta) ta.value = "";
+	});
+}
+
+export function focusImeInput(ed: MindMapEditor): void {
+	ed.ime?.focus({ preventScroll: true });
+}
+
+/** Moves the invisible field to the topic about to be edited, so the input method's window opens there. */
+export function placeImeInput(ed: MindMapEditor, id: string): void {
+	const n = ed.layout.nodes.get(id);
+	if (!n || !ed.ime) return;
+	const { k, x, y } = ed.view;
+	ed.ime.setCssProps({ "--xs-ed-left": `${(n.x + n.textX) * k + x}px`, "--xs-ed-top": `${(n.y + n.textY) * k + y}px` });
+}
+
+/**
+ * Edits a topic in place: the topic grows live as you type, like XMind.
+ * `field` is the invisible text field when typing started in it.
+ */
+export function startEdit(ed: MindMapEditor, id: string, initial?: string, selectAll = false, field?: HTMLTextAreaElement): void {
 	if (ed.editing) ed.commitEdit();
 	const n = ed.layout.nodes.get(id);
 	if (!n) return;
 	const original = n.topic.title ?? "";
-	const ta = ed.overlay.createEl("textarea", { cls: "xs-inline-editor" });
-	ta.value = initial ?? original;
+	const ta = field ?? ed.overlay.createEl("textarea", { cls: "xs-inline-editor" });
+	if (field) {
+		ed.ime = null;
+		field.removeAttribute("aria-label"); // Obsidian would show it as a tooltip
+		field.removeClass("xs-ime-input");
+		field.addClass("xs-inline-editor");
+	} else ta.value = initial ?? original;
 	ta.spellcheck = false;
-	ed.editing = { id, ta, original, snap: ed.snapshot() };
+	ed.editing = { id, ta, original, snap: ed.snapshot(), typed: initial !== undefined };
 	if (!ed.sel.has(id) || ed.sel.size !== 1) ed.sel = new Set([id]);
 	if (initial !== undefined) n.topic.title = initial;
 	ed.relayout(initial !== undefined ? "fast" : false);
 	ed.positionEditor();
-	ta.focus({ preventScroll: true });
-	if (initial !== undefined) ta.setSelectionRange(ta.value.length, ta.value.length);
-	else if (selectAll) ta.select();
-	else ta.setSelectionRange(0, ta.value.length);
+	if (!field) ta.focus({ preventScroll: true });
+	if (field) {
+		// leave the caret alone: the input method may be in the middle of a word
+	} else if (initial !== undefined) ta.setSelectionRange(ta.value.length, ta.value.length);
+	else ta.select();
 	ta.addEventListener("input", () => {
 		const cur = ed.editing;
 		if (!cur || cur.ta !== ta) return;
@@ -75,9 +129,12 @@ export function positionEditor(ed: MindMapEditor): void {
 export function commitEdit(ed: MindMapEditor): void {
 	const cur = ed.editing;
 	if (!cur) return;
+	// typed over a topic and took it back: that is not meant to empty the title
+	if (cur.typed && !cur.ta.value) return cancelEdit(ed);
 	ed.editing = null;
 	const value = cur.ta.value;
 	cur.ta.remove();
+	if (!ed.ime) createImeInput(ed);
 	const topic = ed.index().topic(cur.id);
 	if (topic) topic.title = value;
 	if (value !== cur.original) {
@@ -94,6 +151,7 @@ export function cancelEdit(ed: MindMapEditor): void {
 	if (!cur) return;
 	ed.editing = null;
 	cur.ta.remove();
+	if (!ed.ime) createImeInput(ed);
 	const topic = ed.index().topic(cur.id);
 	if (topic) topic.title = cur.original;
 	ed.relayout("fast");

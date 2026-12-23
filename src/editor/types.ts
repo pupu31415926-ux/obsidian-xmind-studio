@@ -1,8 +1,11 @@
 
 export interface Snapshot {
-	sheets: string;
+	/** One JSON string per sheet; sheets that did not change share the string of the previous snapshot. */
+	sheets: string[];
 	sheetIdx: number;
 	sel: string[];
+	/** Characters this snapshot keeps in memory on top of the one before it (set when it enters the history). */
+	size?: number;
 }
 
 export type DragMode =

@@ -175,6 +175,11 @@ export class OutlineView {
 		});
 	}
 
+	/** Saves the row being typed in, without leaving it. */
+	commitPending(): void {
+		if (this.active) this.commitFocused();
+	}
+
 	private commitFocused(): Row | null {
 		const row = this.rowOf(this.el.ownerDocument.activeElement);
 		if (row) this.commit(row);
@@ -244,7 +249,7 @@ export class OutlineView {
 			stop();
 			this.commit(row);
 			this.ed.sel = new Set([row.id]);
-			this.ed.moveSibling(key === "ArrowUp" ? -1 : 1);
+			this.ed.moveSibling(key === "ArrowUp" ? -1 : 1, false);
 			this.focusRow(row.id);
 			return;
 		}

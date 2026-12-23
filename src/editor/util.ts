@@ -8,7 +8,8 @@ export const MAX_ZOOM = 4;
 
 
 export function isInput(target: EventTarget | null): boolean {
-	return target instanceof HTMLElement && (target.tagName === "TEXTAREA" || target.tagName === "INPUT" || target.tagName === "SELECT" || target.isContentEditable);
+	const el = asElement(target) as HTMLElement | null;
+	return !!el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.tagName === "SELECT" || el.isContentEditable);
 }
 
 export function isDarkColor(c: string): boolean {
@@ -56,9 +57,10 @@ export function cssEscape(s: string): string {
 	return typeof CSS !== "undefined" && CSS.escape ? CSS.escape(s) : s.replace(/["\\]/g, "\\$&");
 }
 
-export function showMenu(m: Menu, at: MouseEvent | { x: number; y: number }): void {
-	if (at instanceof MouseEvent) m.showAtMouseEvent(at);
-	else m.showAtPosition(at);
+export function showMenu(m: Menu, at: MouseEvent | { x: number; y: number }, doc?: Document): void {
+	// not instanceof: events of a pop-out window come from another MouseEvent class
+	if ("preventDefault" in at) m.showAtMouseEvent(at);
+	else m.showAtPosition(at, doc);
 }
 
 export function collapsePath(d: string): string {

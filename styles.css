@@ -543,6 +543,30 @@
 	box-sizing: content-box;
 }
 
+/* invisible text field that keeps input methods working while topics are selected */
+.xs-ime-input,
+.xs-ime-input:focus,
+.xs-ime-input:hover {
+	position: absolute;
+	left: var(--xs-ed-left, 50%);
+	top: var(--xs-ed-top, 50%);
+	width: 2px;
+	height: 1.2em;
+	min-height: 0;
+	margin: 0;
+	padding: 0;
+	border: none;
+	box-shadow: none;
+	outline: none;
+	resize: none;
+	overflow: hidden;
+	background: transparent;
+	color: transparent;
+	caret-color: transparent;
+	opacity: 0;
+	pointer-events: none;
+}
+
 /* ---------- hint bubble ---------- */
 
 .xs-hint {

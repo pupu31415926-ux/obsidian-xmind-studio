@@ -1,16 +1,16 @@
-import type { XTopic } from "../model/types";
+import type { XSheet, XTopic } from "../model/types";
 import { childList, peekChildren } from "../model/tree";
-import { type LNode } from "../render/layout";
+import { reversedOrder, sideBySide, type LNode } from "../render/layout";
 import { relGeometry, topicRadius, type Pt } from "../render/renderer";
 import { svgEl, fmt } from "../render/svg";
 import { t } from "../i18n";
-import { insertAttached, pruneRelationships, removeTopic } from "./ops";
-import { DOUBLE_MS, isInput, cssEscape } from "./util";
+import { insertAttached, keepSides, pruneRelationships, removeTopic, rightSide } from "./ops";
+import { DOUBLE_MS, asElement, isInput, cssEscape } from "./util";
 import type { DropTarget, Hit } from "./types";
 import type { MindMapEditor } from "./editor";
 
 export function hit(ed: MindMapEditor, target: EventTarget | null): Hit {
-	const el = target instanceof Element ? target : null;
+	const el = asElement(target);
 	if (!el) return {};
 	const imgResize = el.closest("[data-img-resize]")?.getAttribute("data-img-resize");
 	if (imgResize) return { imgResize };
@@ -34,7 +34,7 @@ export function hit(ed: MindMapEditor, target: EventTarget | null): Hit {
 }
 
 export function isChrome(ed: MindMapEditor, target: EventTarget | null): boolean {
-	return target instanceof Element && !!target.closest(".xs-toolbar, .xs-zoombar, .xs-hint, .xs-inline-editor, .xs-search, .xs-outline");
+	return !!asElement(target)?.closest(".xs-toolbar, .xs-zoombar, .xs-hint, .xs-inline-editor, .xs-search, .xs-outline");
 }
 
 /** Identity of what a click landed on, used to recognise double clicks robustly. */
@@ -55,6 +55,7 @@ export function clickKey(ed: MindMapEditor, h: Hit, p: Pt): string {
 export function onPointerDown(ed: MindMapEditor, e: PointerEvent): void {
 	if (isInput(e.target) || ed.isChrome(e.target)) return;
 	ed.stopViewAnimation();
+	ed.stopLongPress();
 	ed.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 	if (ed.pointers.size === 2) {
 		const [a, b] = [...ed.pointers.values()];
@@ -97,6 +98,7 @@ export function onPointerDown(ed: MindMapEditor, e: PointerEvent): void {
 		return;
 	}
 	ed.canvas.setPointerCapture(e.pointerId);
+	if (e.pointerType === "touch") ed.startLongPress({ x: e.clientX, y: e.clientY }, e.target);
 	const multi = e.shiftKey || e.metaKey || e.ctrlKey;
 
 	if (h.imgResize) {
@@ -302,7 +304,28 @@ export function onPointerMove(ed: MindMapEditor, e: PointerEvent): void {
 	}
 }
 
+/** Drops the drag in progress; a resize or moved control point goes back to where it was. */
+export function cancelDrag(ed: MindMapEditor): boolean {
+	const d = ed.drag;
+	if (d.kind === "none") return false;
+	ed.drag = { kind: "none" };
+	ed.stopLongPress();
+	ed.clearDragLayer();
+	ed.showHint(null);
+	ed.canvas.removeClass("is-panning", "is-dragging", "is-resizing", "is-resizing-image", "is-selecting");
+	ed.content.querySelectorAll(".is-drag-source").forEach((el) => el.removeClass("is-drag-source"));
+	if ((d.kind === "resize" || d.kind === "imgResize" || d.kind === "cp") && d.moved) {
+		ed.wb.sheets = d.snap.sheets.map((s) => JSON.parse(s) as XSheet);
+		ed.relayout("fast");
+	} else if (d.kind === "marquee" && d.moved) {
+		ed.sel = new Set(d.base);
+		ed.paintSelection();
+	}
+	return true;
+}
+
 export function onPointerUp(ed: MindMapEditor, e: PointerEvent): void {
+	ed.stopLongPress();
 	ed.pointers.delete(e.pointerId);
 	const d = ed.drag;
 	ed.drag = { kind: "none" };
@@ -381,8 +404,7 @@ export function computeDrop(ed: MindMapEditor, e: PointerEvent): DropTarget {
 	}
 	if (!best) return { id: null, mode: "float", x: p.x, y: p.y };
 	if (best.kind === "root" || best.kind === "detached" || best.kind === "summary") return { id: best.id, mode: "child", x: p.x, y: p.y };
-	const vertical = best.side === "down" || best.side === "up" ? best.parent?.struct === "org" || best.parent?.struct === "timeline" : false;
-	const rel = vertical ? (p.x - best.x) / best.w : (p.y - best.y) / best.h;
+	const rel = sideBySide(best) ? (p.x - best.x) / best.w : (p.y - best.y) / best.h;
 	const mode = rel < 0.28 ? "before" : rel > 0.72 ? "after" : "child";
 	return { id: best.id, mode, x: p.x, y: p.y };
 }
@@ -426,7 +448,7 @@ export function drawDragFeedback(ed: MindMapEditor, e: PointerEvent, clone: SVGG
 			if (drop.mode === "child") {
 				svgEl("rect", { x: fmt(n.x - 6), y: fmt(n.y - 6), width: fmt(n.w + 12), height: fmt(n.h + 12), rx: fmt(topicRadius(n) + 2), class: "xs-drop-target" }, ed.dragLayer);
 			} else {
-				const vertical = (n.side === "down" || n.side === "up") && (n.parent?.struct === "org" || n.parent?.struct === "timeline");
+				const vertical = sideBySide(n);
 				const before = drop.mode === "before";
 				const g = svgEl("g", { class: "xs-drop-indicator" }, ed.dragLayer);
 				if (vertical) {
@@ -450,36 +472,46 @@ export function drawDragFeedback(ed: MindMapEditor, e: PointerEvent, clone: SVGG
 }
 
 export function performDrop(ed: MindMapEditor, drop: DropTarget): void {
-	const ids = ed.draggedIds();
-	if (!ids.length) return;
 	const idx0 = ed.index();
+	// the central topic cannot be moved into its own map
+	const ids = ed.draggedIds().filter((id) => idx0.parent(id));
+	if (!ids.length) return;
+	const root = ed.sheet.rootTopic;
 	// floating topic simply moved
 	if (drop.mode === "float") {
 		ed.mutate(() => {
+			const all = ed.index();
+			const sides = rightSide(root);
 			ids.forEach((id, i) => {
-				const ref = ed.index().get(id);
+				const ref = all.get(id);
 				if (!ref) return;
 				if (ref.kind === "detached") {
 					ref.topic.position = { x: Math.round(drop.x), y: Math.round(drop.y + i * 40) };
 				} else {
-					removeTopic(ed.sheet, id);
+					removeTopic(ed.sheet, id, all);
 					delete ref.topic.branch;
 					ref.topic.position = { x: Math.round(drop.x), y: Math.round(drop.y + i * 40) };
-					childList(ed.sheet.rootTopic, "detached").push(ref.topic);
+					childList(root, "detached").push(ref.topic);
 				}
 			});
+			keepSides(root, sides);
 			pruneRelationships(ed.sheet);
 		});
 		return;
 	}
 	if (!drop.id) return;
 	if (ids.some((id) => id === drop.id || idx0.isAncestor(id, drop.id as string))) return;
+	// "before" and "after" are meant as drawn, and some branches are drawn from the bottom up
+	const over = ed.layout.nodes.get(drop.id);
+	const after = (drop.mode === "after") !== (!!over && reversedOrder(over));
 	ed.mutate(() => {
+		const all = ed.index();
+		const sides = rightSide(root);
 		const topics: XTopic[] = [];
 		for (const id of ids) {
-			const ref = ed.index().get(id);
+			const ref = all.get(id);
 			if (!ref) continue;
-			removeTopic(ed.sheet, id);
+			removeTopic(ed.sheet, id, all);
 			delete ref.topic.position;
 			topics.push(ref.topic);
 		}
@@ -489,9 +521,10 @@ export function performDrop(ed: MindMapEditor, drop: DropTarget): void {
 		if (drop.mode === "child" || !target.parent || target.kind !== "attached") {
 			for (const x of topics) insertAttached(target.topic, peekChildren(target.topic, "attached").length, x);
 		} else {
-			let at = target.index + (drop.mode === "after" ? 1 : 0);
+			let at = target.index + (after ? 1 : 0);
 			for (const x of topics) insertAttached(target.parent, at++, x);
 		}
+		keepSides(root, sides, topics.map((x) => x.id), !!sides?.has(target.topic.id));
 		pruneRelationships(ed.sheet);
 	});
 }

@@ -47,7 +47,7 @@ export function applyView(ed: MindMapEditor): void {
 	} else commitView(ed);
 	if (ed.zoomLabel && !ed.zoomLabel.hasClass("is-editing")) ed.zoomLabel.setText(`${Math.round(k * 100)}%`);
 	// the dot grid follows the canvas; it lives on its own element so updating it does not restyle the map
-	if (ed.gridEl.isShown()) {
+	if (ed.gridOn) {
 		const size = gridSize(k);
 		ed.gridEl.setCssProps({ "--xs-grid-size": `${fmt(size)}px`, "--xs-grid-x": `${fmt(mod(x, size))}px`, "--xs-grid-y": `${fmt(mod(y, size))}px` });
 	}
@@ -125,7 +125,7 @@ export function zoomBy(ed: MindMapEditor, f: number, cx?: number, cy?: number, a
 	const rect = ed.canvas.getBoundingClientRect();
 	const px = cx ?? rect.width / 2;
 	const py = cy ?? rect.height / 2;
-	const base = animate ? ed.view : ed.view;
+	const base = ed.view;
 	const k = Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, base.k * f));
 	const r = k / base.k;
 	ed.setView({ k, x: px - (px - base.x) * r, y: py - (py - base.y) * r }, animate);

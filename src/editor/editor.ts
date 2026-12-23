@@ -2,12 +2,12 @@ import { App, Component, Notice, Platform } from "obsidian";
 import type { XRelationship, XSheet, XTopic, XWorkbook } from "../model/types";
 import { childList, cleanupChildren, cloneWithNewIds, newId, newTopic, peekChildren, TopicIndex, walk, formatRange } from "../model/tree";
 import { noteMarkdown, setNoteMarkdown } from "../model/notes";
-import { layoutSheet, STRUCTURES, getSheetFlag, setSheetFlag, type LNode, type MapLayout, type SheetFlag } from "../render/layout";
+import { layoutSheet, reversedOrder, STRUCTURES, getSheetFlag, setSheetFlag, type LNode, type MapLayout, type SheetFlag } from "../render/layout";
 import { renderLayout, relGeometry, translated, topicRadius, type Pt } from "../render/renderer";
 import { buildXMindTheme, getTheme, THEME_PREFIX } from "../render/themes";
 import { svgEl, fmt } from "../render/svg";
 import { t } from "../i18n";
-import { addBoundary, addSummary, insertAttached, pruneRelationships, removeTopic, getRightNumber, setRightNumber } from "./ops";
+import { addBoundary, addSummary, insertAttached, keepSides, pruneRelationships, removeTopic, rightSide, getRightNumber, setRightNumber } from "./ops";
 import { editNote, linkModal, promptText } from "./modals";
 import { bytesToDataUrl, mimeFor } from "./export";
 import { SearchBar } from "./search";
@@ -18,14 +18,14 @@ import { FormatPanel } from "./panel";
 import { animateTransition as animateTransitionImpl, fadeInContent as fadeInContentImpl } from "./animation";
 import { scheduleApply as scheduleApplyImpl, applyView as applyViewImpl, setView as setViewImpl, stopViewAnimation as stopViewAnimationImpl, wheelZoom as wheelZoomImpl, zoomTo as zoomToImpl, fit as fitImpl, centerRoot as centerRootImpl, zoomBy as zoomByImpl, toMap as toMapImpl, ensureVisible as ensureVisibleImpl, topicAt as topicAtImpl, editZoom as editZoomImpl, onWheel as onWheelImpl } from "./viewport";
 import { switchSheet as switchSheetImpl, addSheet as addSheetImpl, renameSheet as renameSheetImpl, duplicateSheet as duplicateSheetImpl, deleteSheet as deleteSheetImpl, moveSheet as moveSheetImpl, startTabDrag as startTabDragImpl, moveSheetTo as moveSheetToImpl, renderSheetBar as renderSheetBarImpl } from "./sheets";
-import { startEdit as startEditImpl, positionEditor as positionEditorImpl, commitEdit as commitEditImpl, cancelEdit as cancelEditImpl } from "./text-edit";
-import { hit as hitImpl, isChrome as isChromeImpl, clickKey as clickKeyImpl, onPointerDown as onPointerDownImpl, clearSelection as clearSelectionImpl, onDoubleClick as onDoubleClickImpl, onPointerMove as onPointerMoveImpl, onPointerUp as onPointerUpImpl, draggedIds as draggedIdsImpl, computeDrop as computeDropImpl, clearDragLayer as clearDragLayerImpl, makeDragClone as makeDragCloneImpl, drawDragFeedback as drawDragFeedbackImpl, performDrop as performDropImpl } from "./pointer";
+import { createImeInput, focusImeInput, startEdit as startEditImpl, positionEditor as positionEditorImpl, commitEdit as commitEditImpl, cancelEdit as cancelEditImpl } from "./text-edit";
+import { cancelDrag as cancelDragImpl, hit as hitImpl, isChrome as isChromeImpl, clickKey as clickKeyImpl, onPointerDown as onPointerDownImpl, clearSelection as clearSelectionImpl, onDoubleClick as onDoubleClickImpl, onPointerMove as onPointerMoveImpl, onPointerUp as onPointerUpImpl, draggedIds as draggedIdsImpl, computeDrop as computeDropImpl, clearDragLayer as clearDragLayerImpl, makeDragClone as makeDragCloneImpl, drawDragFeedback as drawDragFeedbackImpl, performDrop as performDropImpl } from "./pointer";
 import { onKeyDown as onKeyDownImpl, navigate as navigateImpl } from "./keyboard";
 import { onContextMenu as onContextMenuImpl, showContextMenu as showContextMenuImpl, showThemeMenu as showThemeMenuImpl, showStructureMenu as showStructureMenuImpl, showExportMenu as showExportMenuImpl, buildToolbar as buildToolbarImpl, updateToolbarState as updateToolbarStateImpl } from "./menus";
-import { copyTopics as copyTopicsImpl, onCopy as onCopyImpl, onPaste as onPasteImpl, pasteTopics as pasteTopicsImpl, pasteFromMenu as pasteFromMenuImpl, copyFromMenu as copyFromMenuImpl } from "./clipboard";
+import { copyTopics as copyTopicsImpl, onCopy as onCopyImpl, onPaste as onPasteImpl, pasteTopics as pasteTopicsImpl, pasteFromMenu as pasteFromMenuImpl, copyFromMenu as copyFromMenuImpl, sharedClips, type TopicClip } from "./clipboard";
 import type { ExportSettings } from "./exporting";
 import { buildExportSvg as buildExportSvgImpl, exportName as exportNameImpl, exportPng as exportPngImpl, exportSvg as exportSvgImpl, exportMarkdown as exportMarkdownImpl, copyOutline as copyOutlineImpl, thumbnail as thumbnailImpl } from "./exporting";
-import { isDarkColor, imageSize, cssEscape } from "./util";
+import { isDarkColor, isInput, imageSize, cssEscape } from "./util";
 import type { Snapshot, DragMode, DropTarget, Hit } from "./types";
 
 /** A vault file dropped onto the map. */
@@ -53,6 +53,10 @@ export interface EditorHost {
 	baseName(): string;
 	/** Path of the .xmind file (for resolving links in note previews). */
 	sourcePath(): string;
+	/** A link as Markdown when it points to a file of the vault, otherwise null (for Markdown exports). */
+	vaultLink?(href: string, title: string): string | null;
+	/** Copies a link to a topic of this map for use in notes. */
+	copyTopicLink?(topicId: string, title: string): void;
 	showPanel: boolean;
 	defaultTheme: string;
 	/** "right": right-drag pans and left-drag box-selects; "left": left-drag pans and Shift+left-drag box-selects. */
@@ -65,6 +69,9 @@ export interface EditorHost {
 	panelWidth: number;
 	onPanelResize(width: number): void;
 }
+
+/** Undo history limit in characters (about twice as many bytes). */
+const UNDO_CHARS = 40_000_000;
 
 export class MindMapEditor extends Component {
 	readonly el: HTMLElement;
@@ -98,12 +105,17 @@ export class MindMapEditor extends Component {
 	views = new Map<string, { x: number; y: number; k: number }>();
 	undoStack: Snapshot[] = [];
 	redoStack: Snapshot[] = [];
-	editing: { id: string; ta: HTMLTextAreaElement; original: string; snap: Snapshot } | null = null;
+	/** `typed`: editing began by typing over the selected topic rather than by opening its text. */
+	editing: { id: string; ta: HTMLTextAreaElement; original: string; snap: Snapshot; typed: boolean } | null = null;
 	relFrom: string | null = null;
 	drag: DragMode = { kind: "none" };
 	pointers = new Map<number, { x: number; y: number }>();
 	imageUrls = new Map<string, string>();
-	clipboard: { text: string; topics: XTopic[] } | null = null;
+	/** Off-screen text field that has the keyboard while topics are selected, so input methods work. */
+	ime: HTMLTextAreaElement | null = null;
+	/** Sheet strings of the latest snapshot, shared with the next one where nothing changed. */
+	private lastSheets: string[] = [];
+	private longPress = 0;
 	lastDown: { t: number; x: number; y: number; key: string } | null = null;
 	reducedMotion = false;
 	zoomTarget: { x: number; y: number; k: number } | null = null;
@@ -112,13 +124,28 @@ export class MindMapEditor extends Component {
 	modifierDown = false;
 	applyQueued = 0;
 	gridEl: HTMLElement;
+	gridOn = false;
 	suppressMenuUntil = 0;
 	/** View last written to the SVG (differs from `view` while a large map zooms as a bitmap). */
 	committedView: { x: number; y: number; k: number } | null = null;
 	liveTimer = 0;
-	/** Style copied with the format painter / "Copy style". */
-	styleClip: Record<string, string> | null = null;
 	painter: { sticky: boolean; started: number } | null = null;
+
+	/** Topics copied in any open map. */
+	get clipboard(): TopicClip | null {
+		return sharedClips.topics;
+	}
+	set clipboard(c: TopicClip | null) {
+		sharedClips.topics = c;
+	}
+
+	/** Style copied with the format painter / "Copy style" in any open map. */
+	get styleClip(): Record<string, string> | null {
+		return sharedClips.style;
+	}
+	set styleClip(s: Record<string, string> | null) {
+		sharedClips.style = s;
+	}
 
 	constructor(parent: HTMLElement, readonly host: EditorHost) {
 		super();
@@ -143,6 +170,7 @@ export class MindMapEditor extends Component {
 		this.sheetBar = this.el.createDiv({ cls: "xs-sheetbar" });
 		this.buildToolbar();
 		this.reducedMotion = window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
+		createImeInput(this);
 		this.applyGrid();
 	}
 
@@ -151,7 +179,13 @@ export class MindMapEditor extends Component {
 		this.registerDomEvent(c, "pointerdown", (e) => this.onPointerDown(e));
 		this.registerDomEvent(c, "pointermove", (e) => this.onPointerMove(e));
 		this.registerDomEvent(c, "pointerup", (e) => this.onPointerUp(e));
-		this.registerDomEvent(c, "pointercancel", (e) => this.onPointerUp(e));
+		this.registerDomEvent(c, "pointercancel", (e) => {
+			// the system took the pointer away (gesture, pen lifted, alert): nothing was dropped
+			this.cancelDrag();
+			this.onPointerUp(e);
+		});
+		// the canvas passes the keyboard on to the text field input methods need
+		this.registerDomEvent(c, "focus", () => focusImeInput(this));
 		this.registerDomEvent(c, "dblclick", (e) => e.preventDefault());
 		this.registerDomEvent(c, "mousedown", (e) => {
 			if (e.button === 1) e.preventDefault(); // no autoscroll / paste on middle click
@@ -159,17 +193,9 @@ export class MindMapEditor extends Component {
 		this.registerDomEvent(c, "contextmenu", (e) => this.onContextMenu(e));
 		this.registerDomEvent(c, "wheel", (e) => this.onWheel(e), { passive: false });
 		this.registerDomEvent(c, "keydown", (e) => this.onKeyDown(e));
-		const win = c.ownerDocument.defaultView ?? window;
-		const trackMods = (e: KeyboardEvent) => (this.modifierDown = e.ctrlKey || e.metaKey);
-		this.registerDomEvent(win, "keydown", trackMods, true);
-		this.registerDomEvent(win, "keyup", trackMods, true);
-		this.registerDomEvent(win, "blur", () => (this.modifierDown = false));
-		// clipboard events target <body> when a non-editable element has focus, so listen on the document
-		const doc = c.ownerDocument;
-		const mine = () => doc.activeElement === c;
-		this.registerDomEvent(doc, "copy", (e) => mine() && this.onCopy(e, false));
-		this.registerDomEvent(doc, "cut", (e) => mine() && this.onCopy(e, true));
-		this.registerDomEvent(doc, "paste", (e) => mine() && this.onPaste(e));
+		this.listenToWindow();
+		// moving the tab to its own window (or back) gives it another window and document
+		this.register(c.onWindowMigrated(() => this.listenToWindow()));
 		this.registerDomEvent(c, "dragover", (e) => onDragOver(this, e));
 		this.registerDomEvent(c, "dragleave", (e) => onDragLeave(this, e));
 		this.registerDomEvent(c, "drop", (e) => void onDrop(this, e));
@@ -179,7 +205,40 @@ export class MindMapEditor extends Component {
 		this.register(() => ro.disconnect());
 	}
 
+	private unlistenWindow: () => void = () => undefined;
+
+	/** Listeners that live on the window and document the map is shown in. */
+	private listenToWindow(): void {
+		this.unlistenWindow();
+		const c = this.canvas;
+		const doc = c.ownerDocument;
+		const win = doc.defaultView ?? window;
+		const trackMods = (e: KeyboardEvent) => (this.modifierDown = e.ctrlKey || e.metaKey);
+		const blur = () => (this.modifierDown = false);
+		win.addEventListener("keydown", trackMods, true);
+		win.addEventListener("keyup", trackMods, true);
+		win.addEventListener("blur", blur);
+		// clipboard events target <body> when a non-editable element has focus, so listen on the document
+		const mine = () => doc.activeElement === c || (!!this.ime && doc.activeElement === this.ime);
+		const copy = (e: ClipboardEvent) => void (mine() && this.onCopy(e, false));
+		const cut = (e: ClipboardEvent) => void (mine() && this.onCopy(e, true));
+		const paste = (e: ClipboardEvent) => void (mine() && this.onPaste(e));
+		doc.addEventListener("copy", copy);
+		doc.addEventListener("cut", cut);
+		doc.addEventListener("paste", paste);
+		this.unlistenWindow = () => {
+			win.removeEventListener("keydown", trackMods, true);
+			win.removeEventListener("keyup", trackMods, true);
+			win.removeEventListener("blur", blur);
+			doc.removeEventListener("copy", copy);
+			doc.removeEventListener("cut", cut);
+			doc.removeEventListener("paste", paste);
+		};
+	}
+
 	onunload(): void {
+		this.unlistenWindow();
+		this.stopLongPress();
 		window.cancelAnimationFrame(this.viewAnim);
 		window.cancelAnimationFrame(this.applyQueued);
 		window.clearTimeout(this.liveTimer);
@@ -192,17 +251,37 @@ export class MindMapEditor extends Component {
 	/* loading                                                           */
 	/* ================================================================ */
 
-	loadWorkbook(wb: XWorkbook, keepView = false): void {
+	/**
+	 * Shows a workbook. With keepView it is another version of the open file (changed on disk):
+	 * sheet, view and undo history stay, and undo brings back the version shown before.
+	 */
+	loadWorkbook(wb: XWorkbook, keepView = false, sheetIdx?: number): void {
+		// the topic being edited belongs to the old workbook
+		this.cancelEdit();
+		this.stopPainter();
+		this.cancelRelationship();
 		for (const url of this.imageUrls.values()) URL.revokeObjectURL(url);
 		this.imageUrls.clear();
+		const old = this.wb as XWorkbook | undefined;
+		if (keepView && old) {
+			this.pushUndo(this.snapshot());
+			// pictures the older version needs; unused ones are not written to the file
+			for (const [path, bytes] of old.files) if (path.startsWith("resources/") && !wb.files.has(path)) wb.files.set(path, bytes);
+			const shown = old.sheets[this.sheetIdx]?.id;
+			const same = wb.sheets.findIndex((s) => s.id === shown);
+			if (same >= 0) this.sheetIdx = same;
+		}
 		this.wb = wb;
-		if (this.sheetIdx >= wb.sheets.length) this.sheetIdx = 0;
 		if (!keepView) {
+			const active = wb.sheets.findIndex((s) => s.id === wb.metadata.activeSheetId);
+			this.sheetIdx = sheetIdx ?? Math.max(0, active);
 			this.undoStack = [];
 			this.redoStack = [];
+			this.lastSheets = [];
 			this.sel.clear();
+			this.selRel = this.selBoundary = this.selSummary = null;
 		}
-		this.cancelEdit();
+		if (this.sheetIdx >= wb.sheets.length) this.sheetIdx = 0;
 		this.relayout(keepView);
 		if (!keepView) {
 			this.fit(1, false);
@@ -440,11 +519,16 @@ export class MindMapEditor extends Component {
 	/* ================================================================ */
 
 	snapshot(): Snapshot {
-		return { sheets: JSON.stringify(this.wb.sheets), sheetIdx: this.sheetIdx, sel: [...this.sel] };
+		const known = this.lastSheets;
+		this.lastSheets = this.wb.sheets.map((s, i) => {
+			const json = JSON.stringify(s);
+			return known[i] === json ? known[i] : json;
+		});
+		return { sheets: this.lastSheets, sheetIdx: this.sheetIdx, sel: [...this.sel] };
 	}
 
 	restore(s: Snapshot): void {
-		this.wb.sheets = JSON.parse(s.sheets) as XSheet[];
+		this.wb.sheets = s.sheets.map((x) => JSON.parse(x) as XSheet);
 		this.sheetIdx = Math.min(s.sheetIdx, this.wb.sheets.length - 1);
 		this.sel = new Set(s.sel);
 		this.selRel = null;
@@ -457,21 +541,33 @@ export class MindMapEditor extends Component {
 	}
 
 	pushUndo(s: Snapshot): void {
+		const before = this.undoStack[this.undoStack.length - 1]?.sheets;
+		s.size = s.sheets.reduce((sum, x, i) => sum + (before?.[i] === x ? 0 : x.length), 0);
 		this.undoStack.push(s);
-		if (this.undoStack.length > 200) this.undoStack.shift();
+		// at most 200 steps, and fewer (but at least 20) when a big map would fill the memory
+		let total = 0;
+		let keep = 0;
+		for (const old of [...this.undoStack].reverse()) {
+			total += old.size ?? 0;
+			if (keep >= 200 || (keep >= 20 && total > UNDO_CHARS)) break;
+			keep++;
+		}
+		this.undoStack.splice(0, this.undoStack.length - keep);
 		this.redoStack = [];
 	}
 
-	/** Runs fn as one undoable change. */
+	/** Runs fn as one undoable change. When nothing changed, no undo step is added and nothing is saved. */
 	mutate(fn: () => void, opts: { refreshPanel?: boolean; sheets?: boolean } = {}): void {
 		if (this.editing) this.commitEdit();
 		const snap = this.snapshot();
 		fn();
-		this.pushUndo(snap);
+		const now = this.snapshot().sheets;
+		const changed = now.length !== snap.sheets.length || now.some((s, i) => s !== snap.sheets[i]);
+		if (changed) this.pushUndo(snap);
 		this.relayout();
 		if (opts.sheets) this.renderSheetBar();
 		if (opts.refreshPanel !== false) this.panel.refresh();
-		this.host.onChange();
+		if (changed) this.host.onChange();
 	}
 
 	undo(): void {
@@ -502,8 +598,32 @@ export class MindMapEditor extends Component {
 	/** Selected topics without those whose ancestor is also selected. */
 	topLevelSelection(includeRoot = false): string[] {
 		const idx = this.index();
-		const ids = [...this.sel].filter((id) => idx.get(id) && (includeRoot || id !== this.sheet.rootTopic.id));
-		return ids.filter((id) => !ids.some((o) => o !== id && idx.isAncestor(o, id)));
+		const ids = new Set([...this.sel].filter((id) => idx.get(id) && (includeRoot || id !== this.sheet.rootTopic.id)));
+		return [...ids].filter((id) => {
+			for (let p = idx.parent(id); p; p = idx.parent(p.id)) if (ids.has(p.id)) return false;
+			return true;
+		});
+	}
+
+	selectAll(): void {
+		this.sel = new Set(this.layout.all.map((n) => n.id));
+		this.selRel = this.selBoundary = this.selSummary = null;
+		this.paintSelection();
+		this.panel.refresh();
+	}
+
+	/** Selects a topic and brings it into view, unfolding the branches it is hidden in. */
+	reveal(id: string): void {
+		const idx = this.index();
+		const folded: string[] = [];
+		for (let p = idx.parent(id); p; p = idx.parent(p.id)) if (p.branch === "folded") folded.push(p.id);
+		if (folded.length) {
+			this.mutate(() => {
+				const i2 = this.index();
+				for (const f of folded) delete i2.topic(f)?.branch;
+			});
+		}
+		this.select(id);
 	}
 
 	select(id: string | null, add = false): void {
@@ -666,11 +786,10 @@ export class MindMapEditor extends Component {
 			} else next = firstRef.parent.id;
 		}
 		this.mutate(() => {
-			for (const id of ids) {
-				const ref = this.index().get(id);
-				if (ref?.parent?.id === this.sheet.rootTopic.id && ref.kind === "attached") this.keepRootBalance(ref.parent, -1, ref.index);
-				removeTopic(this.sheet, id);
-			}
+			const all = this.index();
+			const sides = rightSide(this.sheet.rootTopic);
+			for (const id of ids) removeTopic(this.sheet, id, all);
+			keepSides(this.sheet.rootTopic, sides);
 			pruneRelationships(this.sheet);
 			this.sel.clear();
 		});
@@ -702,13 +821,15 @@ export class MindMapEditor extends Component {
 		});
 	}
 
-	moveSibling(delta: -1 | 1): void {
+	/** Moves a topic up (-1) or down (1) among its siblings: as drawn on the map, or in list order. */
+	moveSibling(delta: -1 | 1, asDrawn = true): void {
 		const id = this.primary();
 		if (!id) return;
 		const ref = this.index().get(id);
 		if (!ref?.parent || ref.kind !== "attached") return;
 		const list = peekChildren(ref.parent, "attached");
-		const j = ref.index + delta;
+		const n = this.layout.nodes.get(id);
+		const j = ref.index + (asDrawn && n && reversedOrder(n) ? -delta : delta);
 		if (j < 0 || j >= list.length) return;
 		this.mutate(() => {
 			const l = childList(ref.parent as XTopic, "attached");
@@ -989,6 +1110,7 @@ export class MindMapEditor extends Component {
 		const on = this.host.showGrid();
 		this.canvas.toggleClass("has-grid", on);
 		this.gridEl.toggle(on);
+		this.gridOn = on;
 		if (on) this.applyView();
 	}
 
@@ -1107,18 +1229,22 @@ export class MindMapEditor extends Component {
 	}
 
 	detachSelection(): void {
-		const ids = this.topLevelSelection().filter((id) => this.index().get(id)?.kind === "attached");
+		const all = this.index();
+		const ids = this.topLevelSelection().filter((id) => all.get(id)?.kind === "attached");
 		if (!ids.length) return;
 		this.mutate(() => {
+			const idx = this.index();
+			const sides = rightSide(this.sheet.rootTopic);
 			for (const id of ids) {
 				const n = this.layout.nodes.get(id);
-				const ref = this.index().get(id);
+				const ref = idx.get(id);
 				if (!ref || !n) continue;
-				removeTopic(this.sheet, id);
+				removeTopic(this.sheet, id, idx);
 				ref.topic.position = { x: Math.round(n.x + n.w / 2 + 40), y: Math.round(n.y + n.h / 2 + 40) };
 				delete ref.topic.branch;
 				childList(this.sheet.rootTopic, "detached").push(ref.topic);
 			}
+			keepSides(this.sheet.rootTopic, sides);
 		});
 	}
 
@@ -1131,8 +1257,12 @@ export class MindMapEditor extends Component {
 				if (!ref?.parent) continue;
 				const copy = cloneWithNewIds(ref.topic);
 				created.push(copy.id);
-				if (ref.kind === "attached") insertAttached(ref.parent, ref.index + 1, copy);
-				else if (ref.kind === "detached") {
+				if (ref.kind === "attached") {
+					const root = this.sheet.rootTopic;
+					const sides = ref.parent === root ? rightSide(root) : null;
+					insertAttached(ref.parent, ref.index + 1, copy);
+					keepSides(root, sides, [copy.id], sides?.has(id));
+				} else if (ref.kind === "detached") {
 					copy.position = { x: (ref.topic.position?.x ?? 0) + 30, y: (ref.topic.position?.y ?? 0) + 30 };
 					childList(ref.parent, "detached").push(copy);
 				}
@@ -1147,7 +1277,7 @@ export class MindMapEditor extends Component {
 
 	/* ---------------- clipboard ---------------- */
 
-	copyTopics(): { text: string; topics: XTopic[] } | null {
+	copyTopics(): TopicClip | null {
 		return copyTopicsImpl(this);
 	}
 
@@ -1235,6 +1365,20 @@ export class MindMapEditor extends Component {
 		return !!this.editing;
 	}
 
+	/** True while a topic's text differs from what was last committed (it is still being typed). */
+	hasPendingText(): boolean {
+		return !!this.editing && this.editing.ta.value !== this.editing.original;
+	}
+
+	/** Puts text that is still being typed (topic, outline row, panel field) into the map. */
+	commitPending(): void {
+		if (this.editing) this.commitEdit();
+		this.outline.commitPending();
+		const a = this.el.ownerDocument.activeElement as HTMLElement | null;
+		// panel fields apply their value on "change", which leaving the field triggers
+		if (a && a !== this.ime && this.el.contains(a) && isInput(a)) a.blur();
+	}
+
 	/* ================================================================ */
 	/* topic width                                                       */
 	/* ================================================================ */
@@ -1291,6 +1435,31 @@ export class MindMapEditor extends Component {
 
 	onPointerUp(e: PointerEvent): void {
 		return onPointerUpImpl(this, e);
+	}
+
+	/** Drops the drag in progress and undoes what it changed so far. Returns false when there was none. */
+	cancelDrag(): boolean {
+		return cancelDragImpl(this);
+	}
+
+	/** Touch screens: holding a finger still opens the context menu. */
+	startLongPress(at: { x: number; y: number }, target: EventTarget | null): void {
+		this.stopLongPress();
+		this.longPress = window.setTimeout(() => {
+			this.longPress = 0;
+			const d = this.drag;
+			if (this.pointers.size !== 1 || d.kind === "none" || ("moved" in d && d.moved)) return;
+			this.drag = { kind: "none" };
+			this.lastDown = null;
+			this.showContextMenu(at, target);
+			// Android sends its own contextmenu event as well
+			this.suppressMenuUntil = performance.now() + 1000;
+		}, 550);
+	}
+
+	stopLongPress(): void {
+		window.clearTimeout(this.longPress);
+		this.longPress = 0;
 	}
 
 	async editRelationshipTitle(id: string): Promise<void> {
@@ -1434,7 +1603,7 @@ export class MindMapEditor extends Component {
 			});
 			if (si >= 0) {
 				this.switchSheet(si);
-				this.select(id);
+				this.reveal(id);
 			}
 			return;
 		}

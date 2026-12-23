@@ -16,6 +16,10 @@ export const LANGS: [string, string][] = [
 ];
 
 const en = {
+	copyTopicLink: "Copy link to this topic",
+	exportReduced: "The picture was reduced to {n}% of the chosen size because the map is very large. Export as SVG to keep every detail.",
+	extensionTaken: "Another plugin already opens .xmind files. Turn it off to open them with XMind Studio.",
+	linkBlocked: "Links of this kind are blocked for your safety: {scheme}",
 	centralTopic: "Central topic",
 	mainTopic: "Main topic",
 	subtopic: "Subtopic",
@@ -282,6 +286,10 @@ export type Strings = typeof en;
 type Partialish = { [K in keyof Strings]?: Strings[K] extends Record<string, string> ? Partial<Strings[K]> : Strings[K] };
 
 const zh: Partialish = {
+	copyTopicLink: "复制指向此主题的链接",
+	exportReduced: "导图太大，图片已缩小到所选尺寸的 {n}%。如需保留全部细节，请导出为 SVG。",
+	extensionTaken: "另一个插件已接管 .xmind 文件。停用它之后才能用 XMind Studio 打开这类文件。",
+	linkBlocked: "出于安全考虑，已阻止此类链接：{scheme}",
 	centralTopic: "中心主题",
 	mainTopic: "分支主题",
 	subtopic: "子主题",
@@ -500,6 +508,10 @@ const zh: Partialish = {
 };
 
 const zhTW: Partialish = {
+	copyTopicLink: "複製指向此主題的連結",
+	exportReduced: "導圖太大，圖片已縮小到所選尺寸的 {n}%。如需保留全部細節，請匯出為 SVG。",
+	extensionTaken: "另一個外掛已接管 .xmind 檔案。停用它之後才能用 XMind Studio 開啟這類檔案。",
+	linkBlocked: "基於安全考量，已阻擋此類連結：{scheme}",
 	centralTopic: "中心主題",
 	mainTopic: "分支主題",
 	subtopic: "子主題",
@@ -718,6 +730,10 @@ const zhTW: Partialish = {
 };
 
 const ja: Partialish = {
+	copyTopicLink: "このトピックへのリンクをコピー",
+	exportReduced: "マップが非常に大きいため、画像を選択したサイズの {n}% に縮小しました。細部まで残すには SVG で書き出してください。",
+	extensionTaken: "別のプラグインがすでに .xmind ファイルを開くよう設定されています。XMind Studio で開くには、そのプラグインを無効にしてください。",
+	linkBlocked: "安全のため、この種類のリンクはブロックされています：{scheme}",
 	centralTopic: "中心トピック",
 	mainTopic: "メイントピック",
 	subtopic: "サブトピック",
@@ -936,6 +952,10 @@ const ja: Partialish = {
 };
 
 const ko: Partialish = {
+	copyTopicLink: "이 주제로 연결되는 링크 복사",
+	exportReduced: "맵이 매우 커서 이미지를 선택한 크기의 {n}%로 줄였습니다. 모든 세부 내용을 유지하려면 SVG로 내보내세요.",
+	extensionTaken: "다른 플러그인이 이미 .xmind 파일을 열고 있습니다. XMind Studio로 열려면 해당 플러그인을 끄세요.",
+	linkBlocked: "안전을 위해 이 유형의 링크는 차단됩니다: {scheme}",
 	centralTopic: "중심 주제",
 	mainTopic: "주요 주제",
 	subtopic: "하위 주제",
@@ -1154,6 +1174,10 @@ const ko: Partialish = {
 };
 
 const de: Partialish = {
+	copyTopicLink: "Link zu diesem Thema kopieren",
+	exportReduced: "Das Bild wurde auf {n} % der gewählten Größe verkleinert, weil die Map sehr groß ist. Als SVG exportiert bleiben alle Details erhalten.",
+	extensionTaken: "Ein anderes Plugin öffnet bereits .xmind-Dateien. Deaktiviere es, um sie mit XMind Studio zu öffnen.",
+	linkBlocked: "Links dieser Art werden zu deiner Sicherheit blockiert: {scheme}",
 	centralTopic: "Zentrales Thema",
 	mainTopic: "Hauptthema",
 	subtopic: "Unterthema",
@@ -1372,6 +1396,10 @@ const de: Partialish = {
 };
 
 const fr: Partialish = {
+	copyTopicLink: "Copier le lien vers ce sujet",
+	exportReduced: "L’image a été réduite à {n} % de la taille choisie, car la carte est très grande. Exportez en SVG pour conserver tous les détails.",
+	extensionTaken: "Un autre module ouvre déjà les fichiers .xmind. Désactivez-le pour les ouvrir avec XMind Studio.",
+	linkBlocked: "Les liens de ce type sont bloqués pour votre sécurité : {scheme}",
 	centralTopic: "Sujet central",
 	mainTopic: "Sujet principal",
 	subtopic: "Sous-sujet",
@@ -1590,6 +1618,10 @@ const fr: Partialish = {
 };
 
 const es: Partialish = {
+	copyTopicLink: "Copiar enlace a este tema",
+	exportReduced: "La imagen se redujo al {n} % del tamaño elegido porque el mapa es muy grande. Expórtalo como SVG para conservar todos los detalles.",
+	extensionTaken: "Otro complemento ya abre los archivos .xmind. Desactívalo para abrirlos con XMind Studio.",
+	linkBlocked: "Los enlaces de este tipo se bloquean por tu seguridad: {scheme}",
 	centralTopic: "Tema central",
 	mainTopic: "Tema principal",
 	subtopic: "Subtema",
@@ -1808,6 +1840,10 @@ const es: Partialish = {
 };
 
 const ptBR: Partialish = {
+	copyTopicLink: "Copiar link para este tópico",
+	exportReduced: "A imagem foi reduzida para {n}% do tamanho escolhido porque o mapa é muito grande. Exporte como SVG para manter todos os detalhes.",
+	extensionTaken: "Outro plugin já abre arquivos .xmind. Desative-o para abri-los com o XMind Studio.",
+	linkBlocked: "Links deste tipo são bloqueados para sua segurança: {scheme}",
 	centralTopic: "Tópico central",
 	mainTopic: "Tópico principal",
 	subtopic: "Subtópico",
@@ -2026,6 +2062,10 @@ const ptBR: Partialish = {
 };
 
 const ru: Partialish = {
+	copyTopicLink: "Копировать ссылку на эту тему",
+	exportReduced: "Карта очень большая, поэтому изображение уменьшено до {n}% выбранного размера. Чтобы сохранить все детали, экспортируйте в SVG.",
+	extensionTaken: "Файлы .xmind уже открывает другой плагин. Отключите его, чтобы открывать их в XMind Studio.",
+	linkBlocked: "Ссылки этого типа заблокированы в целях безопасности: {scheme}",
 	centralTopic: "Центральная тема",
 	mainTopic: "Основная тема",
 	subtopic: "Подтема",

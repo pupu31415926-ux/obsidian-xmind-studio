@@ -1,10 +1,11 @@
 import { type LNode } from "../render/layout";
 import { isInput } from "./util";
+import { placeImeInput } from "./text-edit";
 import type { MindMapEditor } from "./editor";
 
 export function onKeyDown(ed: MindMapEditor, e: KeyboardEvent): void {
 	ed.lastDown = null;
-	if (ed.editing || isInput(e.target)) return;
+	if (ed.editing || (isInput(e.target) && e.target !== ed.ime)) return;
 	const mod = e.metaKey || e.ctrlKey;
 	const key = e.key;
 	const handled = () => {
@@ -21,6 +22,10 @@ export function onKeyDown(ed: MindMapEditor, e: KeyboardEvent): void {
 	}
 	if (key === "Escape") {
 		handled();
+		if ("moved" in ed.drag && ed.drag.moved && ed.drag.kind !== "pan") {
+			ed.cancelDrag();
+			return;
+		}
 		if (ed.painter) return ed.stopPainter();
 		if (ed.relFrom) return ed.cancelRelationship();
 		ed.sel.clear();
@@ -65,6 +70,10 @@ export function onKeyDown(ed: MindMapEditor, e: KeyboardEvent): void {
 	if (mod && key.toLowerCase() === "d") {
 		handled();
 		return ed.duplicateSelection();
+	}
+	if (mod && !e.shiftKey && !e.altKey && key.toLowerCase() === "a") {
+		handled();
+		return ed.selectAll();
 	}
 	if (mod && (key === "/" || key === "\\")) {
 		handled();
@@ -137,6 +146,8 @@ export function onKeyDown(ed: MindMapEditor, e: KeyboardEvent): void {
 	if (!mod && !e.altKey && (key.length === 1 || key === "Process")) {
 		// typing replaces the title, like XMind
 		e.stopPropagation();
+		// the focused text field receives the key (or the input method does); see createImeInput
+		if (e.target === ed.ime) return placeImeInput(ed, id);
 		if (key === "Process") ed.startEdit(id, "");
 		else {
 			e.preventDefault();

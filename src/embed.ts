@@ -1,7 +1,7 @@
 import { App, Component, setIcon, TFile } from "obsidian";
 import type XMindStudioPlugin from "./main";
 import { readWorkbook } from "./model/xmind-io";
-import { walk } from "./model/tree";
+import { resolveSubpath, TopicIndex, walk } from "./model/tree";
 import { layoutSheet, type MapLayout } from "./render/layout";
 import { renderLayout } from "./render/renderer";
 import { svgEl } from "./render/svg";
@@ -35,6 +35,8 @@ export class XMindEmbed extends Component {
 	private pointers = new Map<number, { x: number; y: number }>();
 	private pinch: { d0: number; k0: number } | null = null;
 	private lastClick = 0;
+	/** Pictures of the loaded file as data URLs, so folding a branch does not encode them again. */
+	private images = new Map<string, string>();
 
 	constructor(private plugin: XMindStudioPlugin, private app: App, container: HTMLElement, private file: TFile, private subpath: string) {
 		super();
@@ -75,15 +77,18 @@ export class XMindEmbed extends Component {
 		try {
 			const wb = readWorkbook(await this.app.vault.readBinary(this.file));
 			this.wb = wb;
+			this.images.clear();
 			const first = !this.svg;
-			if (first) {
-				const want = decodeURIComponent(this.subpath.replace(/^#/, "")).trim();
-				const found = want ? wb.sheets.findIndex((s) => s.title === want) : -1;
-				this.sheetIdx = found >= 0 ? found : 0;
-			}
+			const target = first ? resolveSubpath(wb.sheets, this.subpath) : null;
+			if (first) this.sheetIdx = target?.sheet ?? 0;
 			if (this.sheetIdx >= wb.sheets.length) this.sheetIdx = 0;
+			if (target?.topicId) {
+				const idx = new TopicIndex(wb.sheets[this.sheetIdx]);
+				for (let p = idx.parent(target.topicId); p; p = idx.parent(p.id)) if (p.branch === "folded") this.localFolds.set(p.id, false);
+			}
 			this.build();
 			this.renderSheet(first || !this.fitted);
+			if (target?.topicId) this.centerOn(target.topicId);
 		} catch (e) {
 			el.empty();
 			this.svg = null;
@@ -138,8 +143,13 @@ export class XMindEmbed extends Component {
 			autoMaxWidth: this.plugin.settings.autoMaxWidth,
 			resolveImage: (src) => {
 				if (!src.startsWith("xap:")) return /^(data:|https?:)/.test(src) ? src : null;
+				const known = this.images.get(src);
+				if (known) return known;
 				const bytes = wb.files.get(src.slice(4));
-				return bytes ? bytesToDataUrl(bytes, mimeFor(src)) : null;
+				if (!bytes) return null;
+				const url = bytesToDataUrl(bytes, mimeFor(src));
+				this.images.set(src, url);
+				return url;
 			},
 		});
 		this.layout = layout;
@@ -180,6 +190,15 @@ export class XMindEmbed extends Component {
 		const k = Math.max(MIN_K, Math.min(1.2, w / bw, (h - 36) / bh));
 		this.view = { k, x: w / 2 - ((b.x0 + b.x1) / 2) * k, y: (h - 30) / 2 - ((b.y0 + b.y1) / 2) * k };
 		this.fitted = true;
+		this.applyView();
+	}
+
+	/** Shows a topic in the middle at a readable size (embeds of a link to a topic). */
+	private centerOn(id: string): void {
+		const n = this.layout?.nodes.get(id);
+		if (!n || !this.el.clientWidth) return;
+		const k = Math.max(this.view.k, 0.9);
+		this.view = { k, x: this.el.clientWidth / 2 - (n.x + n.w / 2) * k, y: (this.el.clientHeight - 30) / 2 - (n.y + n.h / 2) * k };
 		this.applyView();
 	}
 
@@ -305,6 +324,9 @@ export class XMindEmbed extends Component {
 	}
 
 	private async open(newTab: boolean): Promise<void> {
-		await this.app.workspace.getLeaf(newTab ? "tab" : false).openFile(this.file);
+		// open the sheet that is shown here
+		const sheet = this.sheet;
+		const eState = sheet && (this.wb?.sheets.length ?? 0) > 1 ? { subpath: `#^${sheet.id}` } : undefined;
+		await this.app.workspace.getLeaf(newTab ? "tab" : false).openFile(this.file, eState ? { eState } : undefined);
 	}
 }

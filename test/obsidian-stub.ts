@@ -22,7 +22,8 @@ P.getText = function () { return this.textContent; };
 P.setAttr = function (k: string, v: string) { this.setAttribute(k, v); };
 P.setCssProps = function (p: Record<string, string>) { for (const [k, v] of Object.entries(p)) this.style.setProperty(k, v); };
 P.createEl = function (tag: string, o?: Opts | string) {
-	const el = document.createElement(tag) as any;
+	// like Obsidian: elements belong to the document of their parent (pop-out windows have their own)
+	const el = (this.ownerDocument ?? document).createElement(tag) as any;
 	if (typeof o === "string") o = { cls: o };
 	if (o) {
 		if (o.cls) el.addClass(o.cls);
@@ -38,6 +39,7 @@ P.createEl = function (tag: string, o?: Opts | string) {
 P.isShown = function () { return this.style.display !== "none"; };
 P.toggle = function (on: boolean) { this.style.display = on ? "" : "none"; };
 P.createDiv = function (o?: Opts | string) { return this.createEl("div", o); };
+P.onWindowMigrated = function (fn: () => void) { this.__migrated = fn; return () => { this.__migrated = null; }; };
 P.createSpan = function (o?: Opts | string) { return this.createEl("span", o); };
 
 export class Component {
@@ -49,6 +51,7 @@ export class Component {
 	onload() {}
 	onunload() {}
 	addChild<T extends Component>(c: T): T { this._children.push(c); if (this._loaded) c.load(); return c; }
+	removeChild<T extends Component>(c: T): T { this._children = this._children.filter((x) => x !== c); c.unload(); return c; }
 	register(fn: () => void) { this._cleanup.push(fn); }
 	registerDomEvent(el: any, type: string, fn: any, opts?: any) { el.addEventListener(type, fn, opts); this.register(() => el.removeEventListener(type, fn, opts)); }
 	registerEvent() {}
@@ -106,7 +109,19 @@ export class Setting {
 	addDropdown(fn: (d: any) => void) { const sel = this.el.createEl("select"); const api: any = { addOption: (v: string, t: string) => { const o = sel.createEl("option", { text: t }); o.value = v; return api; }, setValue: (v: string) => { sel.value = v; return api; }, onChange: (f: any) => { sel.addEventListener("change", () => f(sel.value)); return api; } }; fn(api); return this; }
 }
 export type App = any;
-export type TFile = any;
+export class TAbstractFile { [k: string]: any; constructor(p: any = {}) { Object.assign(this, p); } }
+export class TFile extends TAbstractFile {}
+export class TFolder extends TAbstractFile {}
+export class MarkdownView {}
+export class MarkdownRenderChild extends Component {}
+export const normalizePath = (p: string) => p.replace(/\/+/g, "/").replace(/^\/|\/$/g, "");
+export class Plugin extends Component {
+	constructor(public app: any, public manifest: any) { super(); }
+	registerExtensions(ext: string[]) { this.app.__registerExtensions?.(ext); }
+	registerView() {} registerHoverLinkSource() {} addSettingTab() {} addRibbonIcon() {} addCommand() {} registerMarkdownPostProcessor() {}
+	async loadData() { return this.app.__data ?? null; }
+	async saveData() {}
+}
 
 export class ToggleComponent {
 	private input: HTMLInputElement;
@@ -144,5 +159,6 @@ export class FileView extends Component {
 		document.body.appendChild(this.contentEl);
 	}
 	onPaneMenu() {}
+	setEphemeralState() {}
 }
 export class PluginSettingTab { containerEl = document.createElement("div"); constructor(public app: any, public plugin: any) {} }

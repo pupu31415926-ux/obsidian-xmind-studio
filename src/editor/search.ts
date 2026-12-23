@@ -110,26 +110,8 @@ export class SearchBar {
 		this.el.toggleClass("is-empty", !!this.query && !this.matches.length);
 	}
 
-	/** Unfolds the ancestors of a match, selects it and scrolls it into view. */
 	private reveal(id: string): void {
-		const ed = this.ed;
-		const idx = ed.index();
-		const folded: string[] = [];
-		let p = idx.parent(id);
-		while (p) {
-			if (p.branch === "folded") folded.push(p.id);
-			p = idx.parent(p.id);
-		}
-		if (folded.length) {
-			ed.mutate(() => {
-				const i2 = ed.index();
-				for (const f of folded) {
-					const topic = i2.topic(f);
-					if (topic) delete topic.branch;
-				}
-			});
-		}
-		ed.select(id);
+		this.ed.reveal(id);
 		this.decorate();
 	}
 

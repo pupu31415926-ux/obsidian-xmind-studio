@@ -130,6 +130,35 @@ export function escapeHtml(s: string): string {
 		.replace(/"/g, "&quot;");
 }
 
+/**
+ * Finds what "#…" in a link such as [[map.xmind#Sheet 2]] points to: a sheet by its title,
+ * a sheet or topic by its id (#^id) or, failing that, the first topic with that title.
+ */
+export function resolveSubpath(sheets: XSheet[], subpath: string): { sheet: number; topicId?: string } | null {
+	const raw = subpath.replace(/^#/, "");
+	let want = raw;
+	try {
+		want = decodeURIComponent(raw);
+	} catch {
+		// a literal "%" in the name ("50% done"), not an escape
+	}
+	want = want.trim();
+	if (!want) return null;
+	const byTitle = sheets.findIndex((s) => s.title === want || s.title === raw.trim());
+	if (byTitle >= 0) return { sheet: byTitle };
+	const id = want.startsWith("^") ? want.slice(1) : null;
+	const byId = id === null ? -1 : sheets.findIndex((s) => s.id === id);
+	if (byId >= 0) return { sheet: byId };
+	for (let i = 0; i < sheets.length; i++) {
+		let found: string | undefined;
+		walk(sheets[i].rootTopic, (t) => {
+			if (found === undefined && (id !== null ? t.id === id : (t.title ?? "").trim() === want)) found = t.id;
+		});
+		if (found !== undefined) return { sheet: i, topicId: found };
+	}
+	return null;
+}
+
 export function countDescendants(t: XTopic): number {
 	let n = 0;
 	walk(t, (x) => {

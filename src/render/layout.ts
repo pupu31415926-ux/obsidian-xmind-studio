@@ -105,6 +105,10 @@ export function measure(text: string, font: string): number {
 
 const CJK = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF\u3000-\u303F]/;
 
+/** Punctuation that must not start a line (closing) or end one (opening) in CJK text. */
+const NO_LINE_START = /^[、。，．：；！？）］｝〉》」』】〕〗’”…—～·,.:;!?)\]}%‰°]$/;
+const NO_LINE_END = /[（［｛〈《「『【〔〖‘“([{]$/;
+
 export function wrapText(text: string, font: string, maxW: number): string[] {
 	const out: string[] = [];
 	const paragraphs = (text || "").split(/\r?\n/);
@@ -117,9 +121,21 @@ export function wrapText(text: string, font: string, maxW: number): string[] {
 		const tokens: string[] = [];
 		let buf = "";
 		for (const ch of para) {
-			if (CJK.test(ch)) {
-				if (buf) tokens.push(buf);
+			const cjk = CJK.test(ch);
+			if (cjk && buf) {
+				tokens.push(buf);
 				buf = "";
+			}
+			// keep punctuation with the character or word it belongs to
+			const prev = buf ? "" : tokens[tokens.length - 1] ?? "";
+			const glue = !!prev && prev.length < 40 && !prev.endsWith(" ");
+			if (glue && ch !== " " && NO_LINE_END.test(prev)) {
+				tokens.pop();
+				if (cjk) tokens.push(prev + ch);
+				else buf = prev + ch;
+			} else if (glue && NO_LINE_START.test(ch)) {
+				tokens[tokens.length - 1] = prev + ch;
+			} else if (cjk) {
 				tokens.push(ch);
 			} else if (ch === " ") {
 				buf += ch;
@@ -131,21 +147,60 @@ export function wrapText(text: string, font: string, maxW: number): string[] {
 		let line = "";
 		for (const tok of tokens) {
 			const cand = line + tok;
-			if (line && measure(cand.trimEnd(), font) > maxW) {
-				out.push(line.trimEnd());
-				line = tok.trimStart();
-				// very long single word: hard break
-				while (measure(line, font) > maxW && line.length > 1) {
-					let i = line.length - 1;
-					while (i > 1 && measure(line.slice(0, i), font) > maxW) i--;
-					out.push(line.slice(0, i));
-					line = line.slice(i);
-				}
-			} else line = cand;
+			if (measure(cand.trimEnd(), font) <= maxW) {
+				line = cand;
+				continue;
+			}
+			if (line) out.push(line.trimEnd());
+			line = tok.trimStart();
+			// a single word wider than the topic (a long URL): break inside it
+			while (line.length > 1 && measure(line.trimEnd(), font) > maxW) {
+				const i = fittingLength(line, font, maxW);
+				if (i >= line.length) break;
+				out.push(line.slice(0, i));
+				line = line.slice(i);
+			}
 		}
 		out.push(line.trimEnd());
 	}
 	return out.length ? out : [""];
+}
+
+/** How many characters of a word fit into maxW (at least one; never splits an emoji). */
+function fittingLength(word: string, font: string, maxW: number): number {
+	let lo = 1;
+	let hi = word.length;
+	while (lo < hi) {
+		const mid = (lo + hi + 1) >> 1;
+		if (measure(word.slice(0, mid), font) <= maxW) lo = mid;
+		else hi = mid - 1;
+	}
+	const c = word.charCodeAt(lo - 1);
+	if (c >= 0xd800 && c <= 0xdbff) return lo > 1 ? lo - 1 : 2;
+	return lo;
+}
+
+/**
+ * Wrapped lines and their width by font, limit and text. Measuring text is by far the slowest part
+ * of a layout, and between two layouts almost no title changes.
+ */
+interface TextBlock {
+	lines: string[];
+	width: number;
+}
+const TEXT_CACHE_MAX = 20000;
+const textCache = new Map<string, TextBlock>();
+
+function textBlock(text: string, font: string, maxW: number): TextBlock {
+	const key = `${font}\u0000${maxW}\u0000${text}`;
+	let b = textCache.get(key);
+	if (!b) {
+		const lines = wrapText(text, font, maxW);
+		b = { lines, width: Math.max(0, ...lines.map((l) => measure(l, font))) };
+		if (textCache.size >= TEXT_CACHE_MAX) textCache.clear();
+		textCache.set(key, b);
+	}
+	return b;
 }
 
 export const DEFAULT_AUTO_WIDTH = 260;
@@ -420,8 +475,9 @@ function measureNode(n: LNode, opts: LayoutOptions): void {
 	const fixed = typeof n.topic.width === "number" && n.topic.width > 0 ? Math.max(24, n.topic.width) : 0;
 	const maxW = fixed || autoWidthFor(n.role, opts.autoMaxWidth);
 	const title = n.topic.title ?? "";
-	n.lines = wrapText(title, font, maxW);
-	n.textW = fixed || Math.max(s.fontSize * 0.6, ...n.lines.map((l) => measure(l, font)));
+	const block = textBlock(title, font, maxW);
+	n.lines = block.lines;
+	n.textW = fixed || Math.max(s.fontSize * 0.6, block.width);
 	n.fixedWidth = !!fixed;
 	const textH = n.lines.length * lh;
 
@@ -458,7 +514,7 @@ function measureNode(n: LNode, opts: LayoutOptions): void {
 	let labelsW = 0;
 	const labelBoxes: LabelBox[] = [];
 	for (const l of labels) {
-		const w = measure(l, labelFont) + 12;
+		const w = textBlock(l, labelFont, Infinity).width + 12;
 		labelBoxes.push({ text: l, x: labelsW, y: 0, w, h: labelH });
 		labelsW += w + 4;
 	}
@@ -791,6 +847,22 @@ function layoutBoundaries(n: LNode, box: Box): Box {
 		box = union(box, bx);
 	}
 	return box;
+}
+
+/** Siblings of this topic are arranged side by side (org chart, timeline) rather than stacked. */
+export function sideBySide(n: LNode): boolean {
+	return n.kind === "attached" && (n.parent?.struct === "org" || n.parent?.struct === "timeline");
+}
+
+/**
+ * The first sibling is drawn at the bottom: on the left half of a map (main topics run clockwise)
+ * and in trees that grow upwards.
+ */
+export function reversedOrder(n: LNode): boolean {
+	const p = n.parent;
+	if (!p || n.kind !== "attached") return false;
+	if (p.struct === "map") return n.side === "left" && !(p.topic.structureClass ?? "").includes("anticlockwise");
+	return p.struct === "tree" && n.side === "up";
 }
 
 /** Absolute bounding box of a node. */

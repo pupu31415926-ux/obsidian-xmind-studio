@@ -1,7 +1,8 @@
 import { unzipSync, zipSync, strFromU8, strToU8, type Zippable } from "fflate";
 import type { XSheet, XTopic, XWorkbook, XBoundary, XSummary, XRelationship } from "./types";
 import { newId, newTopic } from "./tree";
-import { buildXMindTheme, DEFAULT_THEME_ID } from "../render/themes";
+import type { StyleProps, XMarker, XStyle } from "./types";
+import { buildXMindTheme, DEFAULT_THEME_ID, parseColor } from "../render/themes";
 
 const ZEN_CONTENT = "content.json";
 const LEGACY_FILES = ["content.xml", "styles.xml", "meta.xml", "META-INF/manifest.xml", "comments.xml"];
@@ -54,8 +55,9 @@ export function readWorkbook(data: ArrayBuffer): XWorkbook {
 	}
 	const zen = files.get(ZEN_CONTENT);
 	if (zen) {
-		const sheets = JSON.parse(strFromU8(zen)) as XSheet[];
-		if (!Array.isArray(sheets) || sheets.length === 0) throw new Error("content.json has no sheets");
+		const parsed = JSON.parse(strFromU8(zen)) as unknown;
+		const sheets = (Array.isArray(parsed) ? parsed : []).filter((s): s is XSheet => !!s && typeof s === "object");
+		if (sheets.length === 0) throw new Error("content.json has no sheets");
 		for (const s of sheets) normalizeSheet(s);
 		files.delete(ZEN_CONTENT);
 		files.delete("metadata.json");
@@ -65,7 +67,8 @@ export function readWorkbook(data: ArrayBuffer): XWorkbook {
 	}
 	const xml = files.get("content.xml");
 	if (xml) {
-		const sheets = parseLegacyXml(strFromU8(xml));
+		const styles = files.get("styles.xml");
+		const sheets = parseLegacyXml(strFromU8(xml), styles ? strFromU8(styles) : undefined);
 		for (const f of LEGACY_FILES) files.delete(f);
 		files.delete("manifest.json");
 		files.delete("metadata.json");
@@ -74,26 +77,84 @@ export function readWorkbook(data: ArrayBuffer): XWorkbook {
 	throw new Error("The archive contains neither content.json nor content.xml");
 }
 
+/**
+ * Files written by scripts and converters are often a little off (numbers as titles, null lists,
+ * repeated ids). Bring the parts the editor relies on into shape; everything else is kept as is.
+ */
 function normalizeSheet(s: XSheet): void {
 	if (!s.id) s.id = newId();
 	if (!s.class) s.class = "sheet";
 	if (typeof s.title !== "string") s.title = "Sheet";
-	if (!s.rootTopic) s.rootTopic = newTopic("Central topic");
+	if (!s.rootTopic || typeof s.rootTopic !== "object") s.rootTopic = newTopic("Central topic");
+	const seen = new Set<string>();
 	const fix = (t: XTopic) => {
-		if (!t.id) t.id = newId();
+		const raw = t as unknown as Record<string, unknown>;
+		if (typeof raw.id === "number") t.id = String(raw.id);
+		// two topics with one id would be drawn and edited as if they were the same topic
+		if (typeof t.id !== "string" || !t.id || seen.has(t.id)) t.id = newId();
+		seen.add(t.id);
 		if (!t.class) t.class = "topic";
+		if (raw.title !== undefined && typeof raw.title !== "string") t.title = asText(raw.title);
+		if (typeof raw.labels === "string") t.labels = [raw.labels];
+		else if (raw.labels !== undefined && !Array.isArray(raw.labels)) delete t.labels;
+		else if (t.labels?.some((l) => typeof l !== "string")) t.labels = t.labels.map(asText).filter(Boolean);
+		if (raw.markers !== undefined) {
+			const list = Array.isArray(raw.markers) ? (raw.markers as (XMarker | null)[]) : [];
+			if (!list.length || list.some((m) => typeof m?.markerId !== "string")) {
+				const good = list.filter((m): m is XMarker => typeof m?.markerId === "string");
+				if (good.length) t.markers = good;
+				else delete t.markers;
+			}
+		}
+		if (typeof raw.notes === "string") t.notes = { plain: { content: raw.notes } };
+		else if (raw.notes !== undefined && (raw.notes === null || typeof raw.notes !== "object")) delete t.notes;
+		if (raw.href !== undefined && typeof raw.href !== "string") delete t.href;
 		if (t.children) {
-			for (const arr of Object.values(t.children)) {
-				if (Array.isArray(arr)) arr.forEach(fix);
+			for (const [kind, arr] of Object.entries(t.children)) {
+				if (!Array.isArray(arr)) {
+					delete t.children[kind];
+					continue;
+				}
+				if (arr.some((c) => !c || typeof c !== "object")) t.children[kind] = arr.filter((c) => !!c && typeof c === "object");
+				t.children[kind]?.forEach(fix);
 			}
 		}
 	};
 	fix(s.rootTopic);
 }
 
+function asText(v: unknown): string {
+	return typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "";
+}
+
+/**
+ * Pictures under resources/ that nothing in the workbook mentions any more (their topic was deleted
+ * or the image removed). They stay in memory so undo can bring them back, but are not written again.
+ */
+export function unusedResources(wb: XWorkbook, content = JSON.stringify(wb.sheets)): Set<string> {
+	const unused = new Set<string>();
+	for (const path of wb.files.keys()) {
+		if (!path.startsWith("resources/")) continue;
+		const name = path.slice(path.lastIndexOf("/") + 1);
+		// names JSON would escape cannot be searched for reliably: keep those files
+		if (/^[\w.-]+$/.test(name) && !content.includes(name)) unused.add(path);
+	}
+	if (!unused.size) return unused;
+	// other parts of the archive (comments, revisions…) may refer to a picture too
+	const others = [JSON.stringify(wb.metadata)];
+	for (const [path, bytes] of wb.files) if (/\.(json|xml)$/i.test(path)) others.push(strFromU8(bytes));
+	for (const path of unused) {
+		const name = path.slice(path.lastIndexOf("/") + 1);
+		if (others.some((o) => o.includes(name))) unused.delete(path);
+	}
+	return unused;
+}
+
 export interface WriteOptions {
 	thumbnail?: Uint8Array | null;
 	pluginVersion?: string;
+	/** Sheet being viewed; recorded when the file already remembers one, like XMind does. */
+	activeSheetId?: string;
 }
 
 export function writeWorkbook(wb: XWorkbook, opts: WriteOptions = {}): ArrayBuffer {
@@ -105,9 +166,16 @@ export function writeWorkbook(wb: XWorkbook, opts: WriteOptions = {}): ArrayBuff
 	if (!metadata.dataStructureVersion) metadata.dataStructureVersion = "2";
 	if (!metadata.layoutEngineVersion) metadata.layoutEngineVersion = "3";
 	metadata.creator = { name: "XMind Studio for Obsidian", version: opts.pluginVersion ?? "1.0.0" };
+	if (typeof metadata.activeSheetId === "string") {
+		const known = (id: unknown) => wb.sheets.some((s) => s.id === id);
+		if (known(opts.activeSheetId)) metadata.activeSheetId = opts.activeSheetId;
+		else if (!known(metadata.activeSheetId)) metadata.activeSheetId = wb.sheets[0].id;
+	}
 	out["metadata.json"] = strToU8(JSON.stringify(metadata));
 
+	const unused = unusedResources(wb, content);
 	for (const [path, bytes] of wb.files) {
+		if (unused.has(path)) continue;
 		if (path === "Thumbnails/thumbnail.png" && opts.thumbnail !== undefined) continue;
 		out[path] = /\.(png|jpe?g|gif|webp)$/i.test(path) ? [bytes, { level: 0 }] : bytes;
 	}
@@ -156,7 +224,42 @@ function attr(el: Element, name: string): string | null {
 	return null;
 }
 
-export function parseLegacyXml(xml: string): XSheet[] {
+/** styles.xml of an XMind 8 file: style id → properties (the property names are the ones XMind still uses). */
+function parseLegacyStyles(xml: string | undefined): Map<string, StyleProps> {
+	const out = new Map<string, StyleProps>();
+	if (!xml) return out;
+	const doc = new DOMParser().parseFromString(xml, "application/xml");
+	for (const st of Array.from(doc.getElementsByTagNameNS("*", "style"))) {
+		const id = attr(st, "id");
+		const propsEl = Array.from(st.children).find((c) => c.localName.endsWith("-properties") && c.localName !== "theme-properties");
+		if (!id || !propsEl) continue;
+		const props: StyleProps = {};
+		for (const a of Array.from(propsEl.attributes)) {
+			// "$system$" and "false" mean "use the default"
+			if (a.name.startsWith("xmlns") || !a.value.trim() || a.value.startsWith("$") || a.value === "false") continue;
+			props[a.name] = a.value.trim();
+		}
+		// XMind 8 stores the opacity of a fill separately (for a map it is the opacity of the wallpaper)
+		const opacity = propsEl.localName === "map-properties" ? 1 : parseFloat(props["svg:opacity"] ?? "");
+		const c = opacity >= 0 && opacity < 1 && props["svg:fill"] ? parseColor(props["svg:fill"]) : null;
+		if (c) {
+			props["svg:fill"] = `rgba(${c[0]},${c[1]},${c[2]},${opacity})`;
+			delete props["svg:opacity"];
+		}
+		if (Object.keys(props).length) out.set(id, props);
+	}
+	return out;
+}
+
+type LegacyStyles = Map<string, StyleProps>;
+
+function legacyStyle(el: Element, styles: LegacyStyles): XStyle | undefined {
+	const props = styles.get(attr(el, "style-id") ?? "");
+	return props ? { id: newId(), properties: { ...props } } : undefined;
+}
+
+export function parseLegacyXml(xml: string, stylesXml?: string): XSheet[] {
+	const styles = parseLegacyStyles(stylesXml);
 	const doc = new DOMParser().parseFromString(xml, "application/xml");
 	const rootEl = doc.documentElement;
 	if (!rootEl || rootEl.localName !== "xmap-content") throw new Error("Unrecognised content.xml");
@@ -164,7 +267,7 @@ export function parseLegacyXml(xml: string): XSheet[] {
 	for (const sh of kids(rootEl, "sheet")) {
 		const topicEl = kid(sh, "topic");
 		if (!topicEl) continue;
-		const rootTopic = legacyTopic(topicEl);
+		const rootTopic = legacyTopic(topicEl, styles);
 		if (!rootTopic.structureClass) rootTopic.structureClass = "org.xmind.ui.map.unbalanced";
 		const relationships: XRelationship[] = [];
 		const relsEl = kid(sh, "relationships");
@@ -177,6 +280,8 @@ export function parseLegacyXml(xml: string): XSheet[] {
 				};
 				const t = kid(r, "title");
 				if (t?.textContent) rel.title = t.textContent;
+				const st = legacyStyle(r, styles);
+				if (st) rel.style = st;
 				if (rel.end1Id && rel.end2Id) relationships.push(rel);
 			}
 		}
@@ -188,14 +293,18 @@ export function parseLegacyXml(xml: string): XSheet[] {
 			theme: buildXMindTheme(DEFAULT_THEME_ID),
 		};
 		if (relationships.length) sheet.relationships = relationships;
+		const background = legacyStyle(sh, styles)?.properties?.["svg:fill"];
+		if (background && parseColor(background) && sheet.theme?.map?.properties) sheet.theme.map.properties["svg:fill"] = background;
 		sheets.push(sheet);
 	}
 	if (!sheets.length) throw new Error("No sheets in content.xml");
 	return sheets;
 }
 
-function legacyTopic(el: Element): XTopic {
+function legacyTopic(el: Element, styles: LegacyStyles): XTopic {
 	const t: XTopic = { id: attr(el, "id") || newId(), class: "topic" };
+	const st = legacyStyle(el, styles);
+	if (st) t.style = st;
 	const titleEl = kid(el, "title");
 	t.title = titleEl?.textContent ?? "";
 	const tw = titleEl ? parseFloat(attr(titleEl, "width") ?? "") : NaN;
@@ -244,7 +353,7 @@ function legacyTopic(el: Element): XTopic {
 	if (childrenEl) {
 		for (const group of kids(childrenEl, "topics")) {
 			const type = attr(group, "type") || "attached";
-			const list = kids(group, "topic").map(legacyTopic);
+			const list = kids(group, "topic").map((c) => legacyTopic(c, styles));
 			if (!list.length) continue;
 			if (!t.children) t.children = {};
 			t.children[type] = list;
@@ -256,6 +365,8 @@ function legacyTopic(el: Element): XTopic {
 			const res: XBoundary = { id: attr(b, "id") || newId(), range: attr(b, "range") || "master" };
 			const title = kid(b, "title")?.textContent;
 			if (title) res.title = title;
+			const bst = legacyStyle(b, styles);
+			if (bst) res.style = bst;
 			return res;
 		});
 		if (bs.length) t.boundaries = bs;

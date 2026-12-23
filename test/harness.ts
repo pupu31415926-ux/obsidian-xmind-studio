@@ -98,6 +98,7 @@ import { DEFAULT_SETTINGS } from "../src/settings";
 	const fs: any = { data: bytes, writes: 0, copies: [] as string[] };
 	const file: any = { path: "m.xmind", name: "m.xmind", basename: "m", extension: "xmind", parent: { path: "" }, stat: { mtime: 1_000_000 } };
 	const vault = {
+		getAbstractFileByPath: (p: string) => (p === file.path && !fs.deleted ? file : null),
 		readBinary: async () => fs.data,
 		modifyBinary: async (_f: any, data: ArrayBuffer, opts?: { mtime?: number }) => {
 			fs.data = data;
@@ -116,7 +117,8 @@ import { DEFAULT_SETTINGS } from "../src/settings";
 			return `m (${suffix}).xmind`;
 		},
 	};
-	const view = new XMindView({ app: { vault } } as any, plugin);
+	const workspace = { getActiveViewOfType: () => (fs.background ? null : view) };
+	const view = new XMindView({ app: { vault, workspace } } as any, plugin);
 	view.load();
 	view.file = file;
 	await view.onLoadFile(file);
@@ -129,3 +131,64 @@ import { DEFAULT_SETTINGS } from "../src/settings";
 	return true;
 };
 (window as any).io.fromLegacyBytes = (xml: string) => zipSync({ "content.xml": strToU8(xml) }).slice().buffer;
+(window as any).io.fromLegacyParts = (xml: string, styles: string) => readWorkbook(zipSync({ "content.xml": strToU8(xml), "styles.xml": strToU8(styles) }).slice().buffer as ArrayBuffer);
+
+import * as ops from "../src/editor/ops";
+import * as layoutMod from "../src/render/layout";
+import * as exportMod from "../src/editor/export";
+import * as rendererMod from "../src/render/renderer";
+Object.assign(window as any, { ops, layoutMod, exportMod, rendererMod });
+
+/** A second editor with its own host element, e.g. for copying between maps or inside another document. */
+(window as any).mountEditor = (doc: Document = document, overrides: any = {}) => {
+	const box = doc.createElement("div");
+	box.style.cssText = "width:1000px;height:700px;position:fixed;left:0;top:0;background:#fff;z-index:50";
+	doc.body.appendChild(box);
+	const e2 = new MindMapEditor(box, { ...ed.host, ...overrides });
+	e2.load();
+	e2.loadWorkbook((window as any).sample("classic"));
+	return e2;
+};
+
+import XMindStudioPlugin from "../src/main";
+import { TFile, TFolder } from "obsidian";
+/** The real plugin class on an in-memory vault: { "path": text or bytes }. */
+(window as any).mountPlugin = async (content: Record<string, any> = {}, app: any = {}) => {
+	const files = new Map<string, any>();
+	const root = new (TFolder as any)({ path: "/" });
+	const add = (path: string, data: any) => {
+		const name = path.split("/").pop() as string;
+		const dot = name.lastIndexOf(".");
+		const f = new (TFile as any)({ path, name, basename: name.slice(0, dot), extension: name.slice(dot + 1), parent: root, stat: { mtime: 1 }, data });
+		files.set(path, f);
+		return f;
+	};
+	for (const [p, d] of Object.entries(content)) add(p, d);
+	const find = (link: string) => files.get(link) ?? files.get(link + ".md") ?? [...files.values()].find((f) => f.basename === link || f.name === link) ?? null;
+	const log: any = { opened: [], links: [], windows: [] };
+	const plugin: any = new XMindStudioPlugin(
+		{
+			vault: {
+				on: () => ({}), getName: () => "V", getFiles: () => [...files.values()],
+				getAbstractFileByPath: (p: string) => files.get(p) ?? null, getFileByPath: (p: string) => files.get(p) ?? null,
+				create: async (p: string, d: any) => { if (files.has(p)) throw new Error("File already exists."); return add(p, d); },
+				createBinary: async (p: string, d: any) => { if (files.has(p)) throw new Error("File already exists."); return add(p, d); },
+				modify: async (f: any, d: any) => { f.data = d; }, modifyBinary: async (f: any, d: any) => { f.data = d; },
+			},
+			metadataCache: { getFirstLinkpathDest: (l: string) => find(l) },
+			fileManager: {
+				getNewFileParent: () => root,
+				generateMarkdownLink: (f: any, _s: string, sub = "", alias = "") => `${f.extension === "md" ? "" : "!"}[[${f.extension === "md" ? f.basename : f.name}${sub}${alias ? "|" + alias : ""}]]`,
+			},
+			workspace: {
+				on: (name: string, fn: any) => { log[name] = fn; return {}; }, getLeavesOfType: () => app.leaves ?? [], getActiveFile: () => null,
+				getLeaf: () => ({ openFile: async (f: any) => log.opened.push(f.path) }), openLinkText: (l: string) => log.links.push(l),
+			},
+			...app,
+		} as any,
+		{ version: "test" } as any,
+	);
+	(window as any).pl = { plugin, files, log };
+	await plugin.onload();
+	return true;
+};

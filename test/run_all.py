@@ -7,7 +7,7 @@ Build the harness first: node test/build.mjs
 import os, subprocess, sys
 
 HERE = os.path.dirname(os.path.abspath(__file__))
-SUITES = ["interact", "v2", "v3", "v4", "v5", "zoom", "sheets", "formats", "clip", "export_check", "jitter", "v6", "view_safety", "panel"]
+SUITES = ["interact", "v2", "v3", "v4", "v5", "zoom", "sheets", "formats", "clip", "export_check", "jitter", "v6", "view_safety", "panel", "robust", "plugin"]
 SUITES += [s for s in os.environ.get("EXTRA_SUITES", "").split(",") if s]
 
 failed = 0

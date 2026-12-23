@@ -1,9 +1,9 @@
 import { Notice } from "obsidian";
 import { layoutSheet } from "../render/layout";
 import { buildStandaloneSvg } from "../render/renderer";
-import { t } from "../i18n";
+import { fmtT, t } from "../i18n";
 import { sheetToMarkdown } from "./ops";
-import { svgToPng, svgToString } from "./export";
+import { safeScale, svgToPng, svgToString } from "./export";
 import { exportOptionsModal } from "./modals";
 import type { XSheet } from "../model/types";
 import type { MindMapEditor } from "./editor";
@@ -37,11 +37,13 @@ async function exportImages(ed: MindMapEditor, format: "png" | "svg"): Promise<v
 	ed.commitEdit();
 	const sheets = chosen.allSheets ? ed.wb.sheets : [ed.sheet];
 	const files: { name: string; data: string | Uint8Array }[] = [];
+	let smallest = 1;
 	try {
 		for (const sheet of sheets) {
 			const svg = buildExportSvg(ed, sheet, chosen);
 			const data = format === "png" ? await svgToPng(svg, chosen.scale) : svgToString(svg);
-			files.push({ name: exportName(ed, format, sheet), data });
+			if (format === "png") smallest = Math.min(smallest, safeScale(parseFloat(svg.getAttribute("width") ?? "1"), parseFloat(svg.getAttribute("height") ?? "1"), chosen.scale) / chosen.scale);
+			files.push({ name: uniqueName(exportName(ed, format, sheet), files.map((f) => f.name)), data });
 		}
 	} catch (e) {
 		console.error("XMind Studio: export failed", e);
@@ -51,6 +53,16 @@ async function exportImages(ed: MindMapEditor, format: "png" | "svg"): Promise<v
 	const paths = await ed.host.exportFiles(files);
 	if (!paths?.length) return;
 	new Notice(paths.length === 1 ? `${t().exported} ${paths[0]}` : `${t().exported} ${paths.length} ${t().filesWord}`);
+	if (smallest < 0.995) new Notice(fmtT(t().exportReduced, { n: Math.round(smallest * 100) }), 10000);
+}
+
+/** "map - Plan.png", "map - Plan (2).png": sheets may share a title, their files must not. */
+function uniqueName(name: string, taken: string[]): string {
+	const used = new Set(taken.map((n) => n.toLowerCase()));
+	const dot = name.lastIndexOf(".");
+	let out = name;
+	for (let i = 2; used.has(out.toLowerCase()); i++) out = `${name.slice(0, dot)} (${i})${name.slice(dot)}`;
+	return out;
 }
 
 export async function exportPng(ed: MindMapEditor): Promise<void> {
@@ -62,7 +74,10 @@ export async function exportSvg(ed: MindMapEditor): Promise<void> {
 }
 
 export async function exportMarkdown(ed: MindMapEditor): Promise<void> {
-	await ed.host.createNote(exportName(ed, "md"), sheetToMarkdown(ed.sheet));
+	await ed.host.createNote(
+		exportName(ed, "md"),
+		sheetToMarkdown(ed.sheet, (href, title) => ed.host.vaultLink?.(href, title) ?? null),
+	);
 }
 
 export async function copyOutline(ed: MindMapEditor): Promise<void> {
@@ -72,10 +87,13 @@ export async function copyOutline(ed: MindMapEditor): Promise<void> {
 
 export async function thumbnail(ed: MindMapEditor): Promise<Uint8Array | null> {
 	try {
-		const svg = buildExportSvg(ed);
+		const layout = layoutSheet(ed.sheet, { resolveImage: ed.resolveImageData, autoMaxWidth: ed.host.autoMaxWidth });
+		const b = layout.bounds;
+		const estimate = Math.min(1, 800 / Math.max(b.x1 - b.x0, b.y1 - b.y0, 1));
+		const svg = buildStandaloneSvg(layout, ed.sheet, { collapsedBadges: true, scale: estimate });
 		const w = parseFloat(svg.getAttribute("width") ?? "1");
 		const h = parseFloat(svg.getAttribute("height") ?? "1");
-		return await svgToPng(svg, Math.min(1, 800 / Math.max(w, h)), 1600);
+		return await svgToPng(svg, Math.min(1, 800 / Math.max(w, h)));
 	} catch {
 		return null;
 	}

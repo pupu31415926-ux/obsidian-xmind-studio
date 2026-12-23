@@ -3,16 +3,27 @@ import { peekChildren } from "../model/tree";
 import { STRUCTURES } from "../render/layout";
 import { THEMES } from "../render/themes";
 import { t, themeName, structureName } from "../i18n";
-import { isInput, setIconFallback, showMenu } from "./util";
+import { cssEscape, isInput, setIconFallback, showMenu } from "./util";
 import type { MindMapEditor } from "./editor";
 
 export function onContextMenu(ed: MindMapEditor, e: MouseEvent): void {
+	if (e.target === ed.ime) {
+		// the menu key: open the menu at the selected topic
+		e.preventDefault();
+		const id = ed.primary();
+		const el = id ? ed.content.querySelector(`.xs-topic[data-id="${cssEscape(id)}"]`) : null;
+		if (!el) return;
+		const box = el.getBoundingClientRect();
+		ed.showContextMenu({ x: box.left + 8, y: box.bottom }, el);
+		return;
+	}
 	if (isInput(e.target) || ed.isChrome(e.target)) return;
 	e.preventDefault();
 	const d = ed.drag;
 	// right-button panning: the menu opens on release if the pointer did not move (macOS fires ed on press)
 	if (d.kind === "pan" && d.button === 2) return;
 	if (performance.now() < ed.suppressMenuUntil) return;
+	ed.stopLongPress();
 	ed.showContextMenu({ x: e.clientX, y: e.clientY }, e.target);
 }
 
@@ -54,6 +65,7 @@ export function showContextMenu(ed: MindMapEditor, at: { x: number; y: number },
 		if (!isRoot) m.addItem((i) => i.setTitle(tr.cut).setIcon("scissors").onClick(() => ed.copyFromMenu(true)));
 		if (ed.clipboard) m.addItem((i) => i.setTitle(tr.paste).setIcon("clipboard-paste").onClick(() => ed.pasteFromMenu()));
 		if (!isRoot) m.addItem((i) => i.setTitle(tr.duplicate).setIcon("copy-plus").onClick(() => ed.duplicateSelection()));
+		if (ref && ed.host.copyTopicLink) m.addItem((i) => i.setTitle(tr.copyTopicLink).setIcon("link-2").onClick(() => ed.host.copyTopicLink?.(ref.topic.id, ref.topic.title ?? "")));
 		m.addItem((i) => i.setTitle(tr.copyStyle).setIcon("paintbrush").onClick(() => ed.copyStyle()));
 		if (ed.styleClip) m.addItem((i) => i.setTitle(tr.pasteStyle).setIcon("paint-bucket").onClick(() => ed.pasteStyle()));
 		if (!isRoot) {
@@ -69,7 +81,10 @@ export function showContextMenu(ed: MindMapEditor, at: { x: number; y: number },
 			ed.sel.clear();
 			ed.selBoundary = h.boundary;
 			m.addItem((i) => i.setTitle(tr.title).setIcon("pencil").onClick(() => void ed.editBoundaryTitle(h.boundary as { owner: string; id: string })));
-		} else ed.selSummary = h.summary ?? null;
+		} else {
+			ed.sel.clear();
+			ed.selSummary = h.summary ?? null;
+		}
 		ed.paintSelection();
 		ed.panel.refresh();
 		m.addItem((i) => i.setTitle(tr.delete).setIcon("trash-2").onClick(() => ed.deleteSelection()));
@@ -90,7 +105,7 @@ export function showContextMenu(ed: MindMapEditor, at: { x: number; y: number },
 		m.addItem((i) => i.setTitle(tr.structure).setIcon("network").onClick(() => ed.showStructureMenu(e)));
 		m.addItem((i) => i.setTitle(tr.exportMenu).setIcon("download").onClick(() => ed.showExportMenu(e)));
 	}
-	m.showAtPosition(at);
+	m.showAtPosition(at, ed.canvas.ownerDocument);
 }
 
 export function showThemeMenu(ed: MindMapEditor, e: MouseEvent | { x: number; y: number }): void {
@@ -104,7 +119,7 @@ export function showThemeMenu(ed: MindMapEditor, e: MouseEvent | { x: number; y:
 				.onClick(() => ed.setTheme(th.id)),
 		);
 	}
-	showMenu(m, e);
+	showMenu(m, e, ed.canvas.ownerDocument);
 }
 
 export function showStructureMenu(ed: MindMapEditor, e: MouseEvent | { x: number; y: number }): void {
@@ -128,7 +143,7 @@ export function showStructureMenu(ed: MindMapEditor, e: MouseEvent | { x: number
 		m.addSeparator();
 		m.addItem((i) => i.setTitle(t().default).onClick(() => ed.clearStructure()));
 	}
-	showMenu(m, e);
+	showMenu(m, e, ed.canvas.ownerDocument);
 }
 
 export function showExportMenu(ed: MindMapEditor, e: MouseEvent | { x: number; y: number }): void {
@@ -137,7 +152,7 @@ export function showExportMenu(ed: MindMapEditor, e: MouseEvent | { x: number; y
 	m.addItem((i) => i.setTitle(t().exportSvg).setIcon("file-code").onClick(() => void ed.exportSvg()));
 	m.addItem((i) => i.setTitle(t().exportMarkdown).setIcon("file-text").onClick(() => void ed.exportMarkdown()));
 	m.addItem((i) => i.setTitle(t().copyOutline).setIcon("clipboard-copy").onClick(() => void ed.copyOutline()));
-	showMenu(m, e);
+	showMenu(m, e, ed.canvas.ownerDocument);
 }
 
 export function buildToolbar(ed: MindMapEditor): void {

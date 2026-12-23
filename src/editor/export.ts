@@ -1,14 +1,25 @@
+import { Platform } from "obsidian";
 
 export function svgToString(svg: SVGSVGElement): string {
 	return '<?xml version="1.0" encoding="UTF-8"?>\n' + new XMLSerializer().serializeToString(svg);
 }
 
-/** Rasterises an SVG element to PNG bytes. maxDim limits the longest edge in pixels. */
-export async function svgToPng(svg: SVGSVGElement, scale = 2, maxDim = 8000): Promise<Uint8Array> {
+/**
+ * Largest scale up to `wanted` at which a w × h picture still fits into a canvas. Chromium allows
+ * 16384 px per edge; the pixel count is limited too because every pixel takes 4 bytes of memory
+ * (phones and tablets, iOS above all, refuse much smaller canvases).
+ */
+export function safeScale(w: number, h: number, wanted: number): number {
+	const edge = Platform.isMobile ? 8192 : 16384;
+	const area = Platform.isMobile ? 16_000_000 : 64_000_000;
+	return Math.min(wanted, edge / Math.max(w, h, 1), Math.sqrt(area / Math.max(w * h, 1)));
+}
+
+/** Rasterises an SVG element to PNG bytes. */
+export async function svgToPng(svg: SVGSVGElement, scale = 2): Promise<Uint8Array> {
 	const w = parseFloat(svg.getAttribute("width") ?? "800");
 	const h = parseFloat(svg.getAttribute("height") ?? "600");
-	let s = scale;
-	if (Math.max(w, h) * s > maxDim) s = maxDim / Math.max(w, h);
+	const s = safeScale(w, h, scale);
 	const text = svgToString(svg);
 	const url = "data:image/svg+xml;charset=utf-8," + encodeURIComponent(text);
 	const img = new Image();

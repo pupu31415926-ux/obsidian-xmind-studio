@@ -409,7 +409,7 @@ export class FormatPanel {
 		}, true, has("border-line-color"));
 		this.select(
 			br,
-			["0", "1", "1.5", "2", "3", "4"].map((w) => [w, w === "0" ? tr.none : `${w} pt`]),
+			widthOptions([0, 1, 1.5, 2, 3, 4], n.style.borderWidth).map((w) => [w, w === "0" ? tr.none : `${w} pt`]),
 			String(n.style.borderWidth),
 			(v) => ed.setStyleProp("border-line-width", `${v}pt`),
 			"xs-select-narrow",
@@ -466,7 +466,7 @@ export class FormatPanel {
 		this.color(lr, n.line, (v) => ed.setStyleProp("line-color", v), false, has("line-color"));
 		this.select(
 			lr,
-			["1", "1.5", "2", "3", "4", "5"].map((w) => [w, `${w} pt`]),
+			widthOptions([1, 1.5, 2, 3, 4, 5], n.style.lineWidth).map((w) => [w, `${w} pt`]),
 			String(n.style.lineWidth),
 			(v) => ed.setStyleProp("line-width", `${v}pt`),
 			"xs-select-narrow",
@@ -577,11 +577,12 @@ export class FormatPanel {
 			});
 		const props = rel.style?.properties ?? {};
 		this.color(this.row(s, tr.line), props["line-color"] ?? ed.layout.theme.relationship.color, (v) => setProp("line-color", v), false);
-		this.select(this.row(s, tr.lineWidth), ["1", "1.5", "2", "3", "4"].map((w) => [w, w]), String(parseFloat(props["line-width"] ?? "") || ed.layout.theme.relationship.width), (v) => setProp("line-width", `${v}pt`));
+		const relWidth = parseFloat(props["line-width"] ?? "") || ed.layout.theme.relationship.width;
+		this.select(this.row(s, tr.lineWidth), widthOptions([1, 1.5, 2, 3, 4], relWidth).map((w) => [w, `${w} pt`]), String(relWidth), (v) => setProp("line-width", `${v}pt`));
 		const dashed = (props["line-pattern"] ?? (ed.layout.theme.relationship.dash ? "dash" : "solid")) === "dash";
 		const tg = this.segment(this.row(s, tr.dashed));
 		this.toggle(tg, "minus", tr.solid, !dashed, () => setProp("line-pattern", "solid"));
-		this.toggle(tg, "more-horizontal", tr.dashed, dashed, () => setProp("line-pattern", "dash"));
+		this.toggle(tg, ["more-horizontal", "ellipsis"], tr.dashed, dashed, () => setProp("line-pattern", "dash"));
 		const br = s.createDiv({ cls: "xs-btn-row" });
 		this.button(br, tr.default, () =>
 			ed.mutate(() => {
@@ -635,6 +636,11 @@ export class FormatPanel {
 		const s = this.section(t().summary, "brackets");
 		this.button(s, t().delete, () => this.ed.deleteSelection(), "xs-btn-danger");
 	}
+}
+
+/** Widths to choose from, including the current one when a theme or XMind uses another value. */
+function widthOptions(common: number[], current: number): string[] {
+	return [...new Set([...common, current])].sort((a, b) => a - b).map(String);
 }
 
 function toHex(c: string): string | null {

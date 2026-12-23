@@ -9,6 +9,8 @@ import type { MindMapEditor } from "./editor";
 export function switchSheet(ed: MindMapEditor, i: number): void {
 	if (i === ed.sheetIdx || i < 0 || i >= ed.wb.sheets.length) return;
 	ed.commitEdit();
+	// a relationship cannot end on another sheet
+	ed.cancelRelationship();
 	ed.sheetIdx = i;
 	ed.sel.clear();
 	ed.selRel = ed.selBoundary = ed.selSummary = null;
@@ -67,24 +69,17 @@ export async function deleteSheet(ed: MindMapEditor, i: number): Promise<void> {
 	ed.mutate(
 		() => {
 			ed.wb.sheets.splice(i, 1);
+			// stay on the sheet being viewed unless it is the one that was deleted
+			if (i < ed.sheetIdx) ed.sheetIdx--;
+			else if (i === ed.sheetIdx) ed.sel.clear();
 			ed.sheetIdx = Math.min(ed.sheetIdx, ed.wb.sheets.length - 1);
-			ed.sel.clear();
 		},
 		{ sheets: true },
 	);
 }
 
 export function moveSheet(ed: MindMapEditor, i: number, delta: number): void {
-	const j = i + delta;
-	if (j < 0 || j >= ed.wb.sheets.length) return;
-	ed.mutate(
-		() => {
-			const s = ed.wb.sheets;
-			[s[i], s[j]] = [s[j], s[i]];
-			ed.sheetIdx = j;
-		},
-		{ sheets: true },
-	);
+	ed.moveSheetTo(i, i + delta);
 }
 
 /** Hold the left button on a sheet tab and drag it sideways to reorder the sheets. */

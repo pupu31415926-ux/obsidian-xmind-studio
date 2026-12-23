@@ -155,6 +155,7 @@ export class XMindStudioSettingTab extends PluginSettingTab {
 					.onChange((v) => {
 						this.plugin.settings.autoMaxWidth = v;
 						save();
+						this.plugin.refreshLayouts();
 					}),
 			);
 

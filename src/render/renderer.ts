@@ -22,10 +22,13 @@ export interface RenderOptions {
 	/** Non-interactive output: draw clickable fold buttons (interactive embeds). */
 	toggles?: boolean;
 	/**
-	 * Keep the DOM of topics whose drawing did not change since the previous render
-	 * (they are only moved). Makes edits on large maps much cheaper.
+	 * Keep the DOM of topics and connectors whose drawing did not change since the previous render.
+	 * They stay attached and are at most moved, so the browser does not lay out their text again:
+	 * edits on large maps become much cheaper.
 	 */
 	reuse?: boolean;
+	/** Non-interactive output that will be shown at this scale: text too small to read becomes bars. */
+	scale?: number;
 }
 
 export interface StandaloneOptions {
@@ -34,6 +37,8 @@ export interface StandaloneOptions {
 	transparent?: boolean;
 	collapsedBadges?: boolean;
 	toggles?: boolean;
+	/** Scale the picture will be shown at (thumbnails). */
+	scale?: number;
 }
 
 export interface Pt {
@@ -49,32 +54,89 @@ export interface RelGeometry {
 	mid: Pt;
 }
 
-export function translated<K extends keyof SVGElementTagNameMap>(tag: K, key: string, x: number, y: number, attrs: Record<string, string | number | undefined>, parent: Element): SVGElementTagNameMap[K] {
+export function translated<K extends keyof SVGElementTagNameMap>(tag: K, key: string, x: number, y: number, attrs: Record<string, string | number | undefined>, parent?: Element): SVGElementTagNameMap[K] {
 	return svgEl(tag, { ...attrs, "data-key": key, "data-tx": fmt(x), "data-ty": fmt(y), transform: `translate(${fmt(x)},${fmt(y)})` }, parent);
 }
 
 /** Renders a whole sheet layout into the given <g>. */
 export function renderLayout(layout: MapLayout, sheet: XSheet, g: SVGGElement, opts: RenderOptions): void {
-	const reusable = new Map<string, SVGGElement>();
-	if (opts.reuse) {
-		const layer = g.querySelector(":scope > .xs-layer-topics");
-		if (layer) for (const el of Array.from(layer.children)) if (el.tagName === "g" && el.hasAttribute("data-sig")) reusable.set(el.getAttribute("data-key") ?? "", el as SVGGElement);
-	}
-	reuseCache = reusable;
-	while (g.firstChild) g.removeChild(g.firstChild);
-	const lBoundaries = svgEl("g", { class: "xs-layer-boundaries" }, g);
-	const lLines = svgEl("g", { class: "xs-layer-lines" }, g);
-	const lSummaries = svgEl("g", { class: "xs-layer-summaries" }, g);
-	const lTopics = svgEl("g", { class: "xs-layer-topics" }, g);
-	const lRels = svgEl("g", { class: "xs-layer-relationships" }, g);
+	const names = ["boundaries", "lines", "summaries", "topics", "relationships"].map((l) => `xs-layer-${l}`);
+	const kept = Array.from(g.children) as SVGGElement[];
+	const reuse = !!opts.reuse && kept.length === names.length && kept.every((el, i) => el.getAttribute("class") === names[i]);
+	if (!reuse) g.replaceChildren();
+	const [lBoundaries, lLines, lSummaries, lTopics, lRels] = reuse ? kept : names.map((c) => svgEl("g", { class: c }, g));
+	for (const l of [lBoundaries, lSummaries, lRels]) l.replaceChildren();
 
+	// keys look like "t:<topic id>" or "br:<topic id>:right"
+	const known = (key: string) => layout.nodes.has(key.slice(key.indexOf(":") + 1).replace(/:(?:right|left)$/, ""));
+	const lines = new KeyedLayer(lLines, !!opts.reuse, known);
+	const topics = new KeyedLayer(lTopics, !!opts.reuse, known);
 	for (const n of layout.all) {
-		drawConnectors(n, layout, lLines);
+		drawConnectors(n, layout, lines);
 		drawBoundaries(n, layout, lBoundaries, opts);
 		drawSummaries(n, lSummaries, opts);
 	}
-	for (const n of layout.all) drawTopic(n, layout, lTopics, opts);
+	for (const n of layout.all) drawTopic(n, layout, topics, opts);
+	lines.finish();
+	topics.finish();
 	for (const rel of sheet.relationships ?? []) drawRelationship(rel, layout, lRels, opts);
+}
+
+/** What an element was drawn from; an element is redrawn when this changes. */
+const signatures = new WeakMap<Element, string>();
+
+/** Updates the children of a layer in document order and leaves everything that is already right alone. */
+class KeyedLayer {
+	private old = new Map<string, SVGElement>();
+	private cursor: ChildNode | null;
+
+	constructor(private layer: SVGGElement, readonly reuse: boolean, known: (key: string) => boolean) {
+		for (const el of Array.from(layer.children) as SVGElement[]) {
+			const key = el.getAttribute("data-key") ?? "";
+			if (known(key)) this.old.set(key, el);
+			else el.remove();
+		}
+		this.cursor = layer.firstChild;
+	}
+
+	/** The element of the previous render, if it was drawn from the same data. */
+	unchanged(key: string, sig: string): SVGElement | null {
+		const el = this.old.get(key);
+		return el && signatures.get(el) === sig ? el : null;
+	}
+
+	/** Puts an element next in order; it replaces the one with the same key. */
+	place(key: string, el: SVGElement, sig?: string): void {
+		if (sig !== undefined) signatures.set(el, sig);
+		const prev = this.old.get(key);
+		this.old.delete(key);
+		if (el === this.cursor) {
+			this.cursor = el.nextSibling;
+			return;
+		}
+		if (prev && prev !== el && prev === this.cursor) this.cursor = prev.nextSibling;
+		this.layer.insertBefore(el, this.cursor);
+		if (prev && prev !== el) prev.remove();
+	}
+
+	/** Removes what was not drawn this time. */
+	finish(): void {
+		for (const el of this.old.values()) el.remove();
+	}
+
+	/** A connector: colour and width decide whether it is the same line, its path is updated in place. */
+	path(key: string, attrs: Record<string, string | number | undefined>): void {
+		const { d, ...look } = attrs;
+		const sig = this.reuse ? JSON.stringify(look) : undefined;
+		let el = sig !== undefined ? this.unchanged(key, sig) : null;
+		if (!el) el = svgEl("path", { ...attrs, "data-key": key });
+		else if (el.getAttribute("d") !== d) el.setAttribute("d", String(d));
+		this.place(key, el, sig);
+	}
+}
+
+function setIfChanged(el: Element, name: string, value: string): void {
+	if (el.getAttribute(name) !== value) el.setAttribute(name, value);
 }
 
 /* ---------------- topics ---------------- */
@@ -123,23 +185,22 @@ function topicSignature(n: LNode, layout: MapLayout, opts: RenderOptions): strin
 	]);
 }
 
-let reuseCache = new Map<string, SVGGElement>();
-
-function drawTopic(n: LNode, layout: MapLayout, parent: SVGGElement, opts: RenderOptions): void {
+function drawTopic(n: LNode, layout: MapLayout, layer: KeyedLayer, opts: RenderOptions): void {
 	const key = `t:${n.id}`;
-	const sig = opts.reuse ? topicSignature(n, layout, opts) : null;
-	if (sig !== null) {
-		const old = reuseCache.get(key);
-		if (old && old.getAttribute("data-sig") === sig) {
-			// unchanged: just move it
-			old.setAttribute("data-tx", fmt(n.x));
-			old.setAttribute("data-ty", fmt(n.y));
-			old.setAttribute("transform", `translate(${fmt(n.x)},${fmt(n.y)})`);
-			parent.appendChild(old);
+	const sig = opts.reuse ? topicSignature(n, layout, opts) : undefined;
+	if (sig !== undefined) {
+		const old = layer.unchanged(key, sig);
+		if (old) {
+			// unchanged: at most move it
+			setIfChanged(old, "data-tx", fmt(n.x));
+			setIfChanged(old, "data-ty", fmt(n.y));
+			setIfChanged(old, "transform", `translate(${fmt(n.x)},${fmt(n.y)})`);
+			layer.place(key, old);
 			return;
 		}
 	}
-	const g = translated("g", key, n.x, n.y, { class: `xs-topic xs-role-${n.role}${opts.editingId === n.id ? " is-editing" : ""}`, "data-id": n.id, "data-sig": sig ?? undefined }, parent);
+	const g = translated("g", key, n.x, n.y, { class: `xs-topic xs-role-${n.role}${opts.editingId === n.id ? " is-editing" : ""}`, "data-id": n.id });
+	layer.place(key, g, sig);
 	const s = n.style;
 	if (opts.interactive) {
 		svgEl("rect", { x: -4, y: -4, width: fmt(n.w + 8), height: fmt(n.h + 8), rx: fmt(topicRadius(n)), class: "xs-hover-ring" }, g);
@@ -171,7 +232,15 @@ function drawTopic(n: LNode, layout: MapLayout, parent: SVGGElement, opts: Rende
 	}
 	for (const m of n.markers) drawMarker(g, m.id, m.x, m.y, m.s);
 
-	if (!(opts.interactive && opts.editingId === n.id)) {
+	if (opts.scale !== undefined && s.fontSize * opts.scale < 2.5) {
+		// unreadable at this size: a bar per line gives the same impression and is far cheaper
+		n.lines.forEach((line, i) => {
+			if (!line) return;
+			const lw = measureLine(n, line);
+			const tx = s.textAlign === "left" ? n.textX : s.textAlign === "right" ? n.textX + n.textW - lw : n.textX + (n.textW - lw) / 2;
+			svgEl("rect", { x: fmt(tx), y: fmt(n.textY + i * n.lineHeight + n.lineHeight * 0.28), width: fmt(lw), height: fmt(s.fontSize * 0.55), fill: n.text, opacity: 0.4 }, g);
+		});
+	} else if (!(opts.interactive && opts.editingId === n.id)) {
 		const text = svgEl(
 			"text",
 			{
@@ -297,7 +366,7 @@ function connectorStyle(n: LNode, c: LNode): { color: string; width: number; das
 	return { color, width: n.style.lineWidth, dash };
 }
 
-function drawConnectors(n: LNode, layout: MapLayout, parent: SVGGElement): void {
+function drawConnectors(n: LNode, layout: MapLayout, layer: KeyedLayer): void {
 	if (!n.children.length) return;
 	const lc = n.style.lineClass;
 	if (n.struct === "timeline") {
@@ -305,8 +374,8 @@ function drawConnectors(n: LNode, layout: MapLayout, parent: SVGGElement): void 
 		const y = n.y + n.h / 2;
 		const x2 = last.x + last.w + 26;
 		const color = mix(layout.theme.branchColors[0], layout.theme.background, 0.15);
-		svgEl("path", { d: `M${fmt(n.x + n.w)},${fmt(y)} L${fmt(x2)},${fmt(y)}`, stroke: color, "stroke-width": Math.max(3, n.style.lineWidth + 1), fill: "none", "stroke-linecap": "round", "data-key": `tl:${n.id}` }, parent);
-		svgEl("path", { d: `M${fmt(x2 - 2)},${fmt(y - 7)} L${fmt(x2 + 10)},${fmt(y)} L${fmt(x2 - 2)},${fmt(y + 7)} Z`, fill: color, "data-key": `tla:${n.id}` }, parent);
+		layer.path(`tl:${n.id}`, { d: `M${fmt(n.x + n.w)},${fmt(y)} L${fmt(x2)},${fmt(y)}`, stroke: color, "stroke-width": Math.max(3, n.style.lineWidth + 1), fill: "none", "stroke-linecap": "round" });
+		layer.path(`tla:${n.id}`, { d: `M${fmt(x2 - 2)},${fmt(y - 7)} L${fmt(x2 + 10)},${fmt(y)} L${fmt(x2 - 2)},${fmt(y + 7)} Z`, fill: color });
 		return;
 	}
 	if (n.struct === "brace") {
@@ -322,7 +391,7 @@ function drawConnectors(n: LNode, layout: MapLayout, parent: SVGGElement): void 
 			const tipX = xEdge + (side === "right" ? 8 : -8);
 			const armX = xKids + (side === "right" ? -8 : 8);
 			const d = bracePath(tipX, armX, Math.min(y1, tipY - 1), Math.max(y2, tipY + 1), tipY, false);
-			svgEl("path", { d, stroke: st.color, "stroke-width": st.width, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round", "data-key": `br:${n.id}:${side}` }, parent);
+			layer.path(`br:${n.id}:${side}`, { d, stroke: st.color, "stroke-width": st.width, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" });
 		}
 		return;
 	}
@@ -330,7 +399,7 @@ function drawConnectors(n: LNode, layout: MapLayout, parent: SVGGElement): void 
 	for (const c of n.children) {
 		const st = connectorStyle(n, c);
 		let d = "";
-		const attrs: Record<string, string | number | undefined> = { stroke: st.color, "stroke-width": st.width, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round", "stroke-dasharray": st.dash, "data-key": `c:${c.id}`, class: "xs-line" };
+		const attrs: Record<string, string | number | undefined> = { stroke: st.color, "stroke-width": st.width, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round", "stroke-dasharray": st.dash, class: "xs-line" };
 		if (n.struct === "map" || n.struct === "logic") {
 			const right = c.side === "right";
 			const ex = right ? c.x : c.x + c.w;
@@ -344,7 +413,7 @@ function drawConnectors(n: LNode, layout: MapLayout, parent: SVGGElement): void 
 				d =
 					`M${fmt(sx)},${fmt(sy - w1 / 2)} C${fmt(mx)},${fmt(sy - w1 / 2)} ${fmt(mx)},${fmt(ey - w2 / 2)} ${fmt(ex)},${fmt(ey - w2 / 2)} ` +
 					`L${fmt(ex)},${fmt(ey + w2 / 2)} C${fmt(mx)},${fmt(ey + w2 / 2)} ${fmt(mx)},${fmt(sy + w1 / 2)} ${fmt(sx)},${fmt(sy + w1 / 2)} Z`;
-				svgEl("path", { d, fill: st.color, stroke: "none", "data-key": `c:${c.id}`, class: "xs-line" }, parent);
+				layer.path(`c:${c.id}`, { d, fill: st.color, stroke: "none", class: "xs-line" });
 				continue;
 			}
 			const sx = n.kind === "root" ? n.x + n.w / 2 + (right ? n.w / 2 - 2 : -n.w / 2 + 2) : right ? n.x + n.w : n.x;
@@ -370,7 +439,7 @@ function drawConnectors(n: LNode, layout: MapLayout, parent: SVGGElement): void 
 			d = r ? `M${fmt(sx)},${fmt(sy)} L${fmt(sx)},${fmt(ey - dirY * r)} Q${fmt(sx)},${fmt(ey)} ${fmt(sx + dirX * r)},${fmt(ey)} L${fmt(ex)},${fmt(ey)}` : `M${fmt(sx)},${fmt(sy)} L${fmt(sx)},${fmt(ey)} L${fmt(ex)},${fmt(ey)}`;
 		}
 		attrs.d = d;
-		svgEl("path", attrs, parent);
+		layer.path(`c:${c.id}`, attrs);
 	}
 }
 
@@ -594,6 +663,6 @@ export function buildStandaloneSvg(layout: MapLayout, sheet: XSheet, options: St
 	const svg = svgEl("svg", { xmlns: "http://www.w3.org/2000/svg", viewBox: `${fmt(x0)} ${fmt(y0)} ${fmt(w)} ${fmt(h)}`, width: fmt(w), height: fmt(h) });
 	if (!o.transparent) svgEl("rect", { x: fmt(x0), y: fmt(y0), width: fmt(w), height: fmt(h), fill: layout.theme.background }, svg);
 	const g = svgEl("g", {}, svg);
-	renderLayout(layout, sheet, g, { interactive: false, collapsedBadges: o.collapsedBadges, toggles: o.toggles });
+	renderLayout(layout, sheet, g, { interactive: false, collapsedBadges: o.collapsedBadges, toggles: o.toggles, scale: o.scale });
 	return svg;
 }
