@@ -279,7 +279,7 @@
 	stroke-opacity: 0;
 }
 
-.xs-topic.is-drag-source {
+.is-drag-source {
 	opacity: 0.35;
 	transition: opacity 0.15s ease;
 }
@@ -454,6 +454,16 @@
 
 .xs-drag-clone {
 	opacity: 0.8;
+	pointer-events: none;
+}
+
+/* smart guides while a floating topic is dragged */
+.xs-guide {
+	fill: none;
+	stroke: var(--xs-guide, #e8467c);
+	stroke-width: 1.5;
+	stroke-dasharray: 5 3;
+	vector-effect: non-scaling-stroke;
 	pointer-events: none;
 }
 
@@ -1023,6 +1033,98 @@
 	border: 1px solid var(--xs-p-card-border);
 	box-shadow: var(--xs-p-pop-shadow);
 	animation: xs-pop-in 0.16s var(--xs-ease) both;
+}
+
+/* list of installed fonts */
+.xs-fonts {
+	padding: 8px;
+}
+
+.xs-font-list {
+	height: 236px;
+	margin-top: 6px;
+	overflow-y: auto;
+	overscroll-behavior: contain;
+}
+
+.xs-fonts .xs-font-group {
+	margin: 8px 8px 3px;
+}
+
+.xs-fonts .xs-font-search {
+	font-size: var(--font-ui-small, 13px);
+}
+
+.xs-fonts .xs-font-search:focus {
+	outline: none;
+	box-shadow: inset 0 0 0 1px var(--xs-accent);
+}
+
+.xs-font-row.is-none {
+	color: var(--text-faint);
+	cursor: default;
+	background: none;
+}
+
+.xs-font-row {
+	display: flex;
+	align-items: center;
+	gap: 8px;
+	height: 30px;
+	padding: 0 8px;
+	box-sizing: border-box;
+	border-radius: 6px;
+	color: var(--text-normal);
+	cursor: pointer;
+	/* only rows in view load their font */
+	content-visibility: auto;
+	contain-intrinsic-size: auto 30px;
+}
+
+.xs-font-row:hover {
+	background: var(--xs-p-track);
+}
+
+.xs-font-row.is-active {
+	box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--xs-accent) 60%, transparent);
+}
+
+.xs-font-row.is-current {
+	color: var(--xs-p-active-fg);
+	background: var(--xs-p-active-bg);
+}
+
+.xs-font-name {
+	flex: 1 1 auto;
+	min-width: 0;
+	overflow: hidden;
+	font-family: var(--xs-font, inherit);
+	font-size: 14px;
+	line-height: 30px;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.xs-font-alias {
+	flex: 0 1 auto;
+	min-width: 0;
+	max-width: 50%;
+	overflow: hidden;
+	font-size: var(--font-ui-smaller);
+	color: var(--text-faint);
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+
+.xs-font-note {
+	margin: 6px 4px 0;
+}
+
+.xs-font-field .xs-color-code {
+	flex: 1;
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
 }
 
 .xs-palette:focus {

@@ -4,7 +4,7 @@ import { childList, cleanupChildren, cloneWithNewIds, newId, newTopic, peekChild
 import { noteMarkdown, setNoteMarkdown } from "../model/notes";
 import { layoutSheet, reversedOrder, STRUCTURES, getSheetFlag, setSheetFlag, type LNode, type MapLayout, type SheetFlag } from "../render/layout";
 import { renderLayout, relGeometry, translated, topicRadius, type Pt } from "../render/renderer";
-import { buildXMindTheme, getTheme, THEME_PREFIX } from "../render/themes";
+import { buildXMindTheme, getTheme, THEME_PREFIX, setThemeFont, themeFont } from "../render/themes";
 import { svgEl, fmt } from "../render/svg";
 import { t } from "../i18n";
 import { addBoundary, addSummary, insertAttached, keepSides, pruneRelationships, removeTopic, rightSide, getRightNumber, setRightNumber } from "./ops";
@@ -65,6 +65,9 @@ export interface EditorHost {
 	zoomStep(): number;
 	showGrid(): boolean;
 	setShowGrid(on: boolean): void;
+	/** Alignment guides while floating topics are dragged. */
+	showGuides(): boolean;
+	setShowGuides(on: boolean): void;
 	autoMaxWidth: number;
 	panelWidth: number;
 	onPanelResize(width: number): void;
@@ -557,14 +560,14 @@ export class MindMapEditor extends Component {
 	}
 
 	/** Runs fn as one undoable change. When nothing changed, no undo step is added and nothing is saved. */
-	mutate(fn: () => void, opts: { refreshPanel?: boolean; sheets?: boolean } = {}): void {
+	mutate(fn: () => void, opts: { refreshPanel?: boolean; sheets?: boolean; animate?: boolean } = {}): void {
 		if (this.editing) this.commitEdit();
 		const snap = this.snapshot();
 		fn();
 		const now = this.snapshot().sheets;
 		const changed = now.length !== snap.sheets.length || now.some((s, i) => s !== snap.sheets[i]);
 		if (changed) this.pushUndo(snap);
-		this.relayout();
+		this.relayout(opts.animate ?? true);
 		if (opts.sheets) this.renderSheetBar();
 		if (opts.refreshPanel !== false) this.panel.refresh();
 		if (changed) this.host.onChange();
@@ -1074,7 +1077,10 @@ export class MindMapEditor extends Component {
 
 	setTheme(id: string): void {
 		this.mutate(() => {
+			// a font chosen for the map is not part of our themes: keep it (but not the font of a theme from XMind)
+			const font = this.currentThemeId() ? themeFont(this.sheet.theme) : "";
 			this.sheet.theme = buildXMindTheme(id);
+			if (font) setThemeFont(this.sheet.theme, font);
 		});
 	}
 
@@ -1099,6 +1105,11 @@ export class MindMapEditor extends Component {
 				else delete th.map.properties["svg:fill"];
 			} else th.map.properties["svg:fill"] = color;
 		});
+	}
+
+	/** Font of all topics that have none of their own; null goes back to the default. */
+	setMapFont(font: string | null): void {
+		this.mutate(() => setThemeFont((this.sheet.theme ??= buildXMindTheme(this.host.defaultTheme)), font));
 	}
 
 	setGrid(on: boolean): void {

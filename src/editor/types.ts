@@ -1,3 +1,4 @@
+import type { Guide } from "./guides";
 
 export interface Snapshot {
 	/** One JSON string per sheet; sheets that did not change share the string of the previous snapshot. */
@@ -12,7 +13,7 @@ export type DragMode =
 	| { kind: "none" }
 	| { kind: "pan"; sx: number; sy: number; vx: number; vy: number; moved: boolean; clear: boolean; button: number; target: EventTarget | null }
 	| { kind: "marquee"; sx: number; sy: number; moved: boolean; base: Set<string>; clear: boolean }
-	| { kind: "topic"; id: string; sx: number; sy: number; moved: boolean; collapseSel: boolean; toggle: string | null; icon: string | null; clone: SVGGElement | null }
+	| { kind: "topic"; id: string; sx: number; sy: number; moved: boolean; collapseSel: boolean; toggle: string | null; icon: string | null; clone: SVGGElement | null; grab: { x: number; y: number } | null }
 	| { kind: "cp"; relId: string; cp: "0" | "1"; snap: Snapshot; moved: boolean }
 	| { kind: "resize"; id: string; sx: number; startW: number; sign: number; snap: Snapshot; moved: boolean }
 	| { kind: "imgResize"; id: string; sx: number; sy: number; startW: number; ratio: number; factor: number; snap: Snapshot; moved: boolean }
@@ -23,6 +24,8 @@ export interface DropTarget {
 	mode: "child" | "before" | "after" | "float";
 	x: number;
 	y: number;
+	/** What a floating topic is aligned with at this position. */
+	guides?: Guide[];
 }
 
 export interface Hit {

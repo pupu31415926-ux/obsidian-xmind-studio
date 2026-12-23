@@ -1,3 +1,4 @@
+import { familyCss } from "./fonts";
 import type { XSheet, XTopic, XBoundary, XSummary } from "../model/types";
 import { peekChildren, parseRange, countDescendants } from "../model/tree";
 import { applyXMindProps, contrastText, contrastRatio, mix, luminance, type MindTheme, type TopicStyle, themeFromXMind } from "./themes";
@@ -92,7 +93,7 @@ function ctx(): CanvasRenderingContext2D {
 }
 
 export function fontString(s: TopicStyle): string {
-	const fam = s.fontFamily ? `"${s.fontFamily.replace(/"/g, "")}", ${FONT_STACK}` : FONT_STACK;
+	const fam = familyCss(s.fontFamily, FONT_STACK);
 	const weight = s.fontWeight === "bold" ? "700" : s.fontWeight === "normal" ? "400" : s.fontWeight;
 	return `${s.fontStyle === "italic" ? "italic " : ""}${weight} ${s.fontSize}px ${fam}`;
 }

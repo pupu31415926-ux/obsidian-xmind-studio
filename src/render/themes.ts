@@ -336,6 +336,26 @@ function toProps(s: TopicStyle): StyleProps {
 }
 
 /** Build an XMind-compatible theme object so XMind shows a similar look. */
+/** The parts of an XMind theme that decide how topics look. */
+const TOPIC_PARTS = ["centralTopic", "mainTopic", "subTopic", "floatingTopic", "summaryTopic", "calloutTopic"] as const;
+
+/** Font of the whole map; "" when the theme has none (or different ones for different levels). */
+export function themeFont(x: XTheme | undefined): string {
+	const fonts = new Set(TOPIC_PARTS.filter((k) => x?.[k]).map((k) => x?.[k]?.properties?.["fo:font-family"] ?? ""));
+	return fonts.size === 1 ? [...fonts][0] : "";
+}
+
+export function setThemeFont(x: XTheme, font: string | null): void {
+	for (const k of TOPIC_PARTS) {
+		// parts a theme leaves out look like main topics (see themeFromXMind); adding them would undo that
+		if (!x[k] && (!font || !["centralTopic", "mainTopic", "subTopic"].includes(k))) continue;
+		const part = (x[k] ??= {});
+		part.properties = { ...part.properties };
+		if (font) part.properties["fo:font-family"] = font;
+		else delete part.properties["fo:font-family"];
+	}
+}
+
 export function buildXMindTheme(id: string): XTheme {
 	const t = getTheme(id) ?? THEMES[0];
 	return {
@@ -377,8 +397,12 @@ export function themeFromXMind(x: XTheme | undefined): MindTheme {
 	const own = getTheme(x?.id);
 	if (own) {
 		const bg = x?.map?.properties?.["svg:fill"];
-		if (!bg || bg === "none" || bg.toLowerCase() === own.background.toLowerCase()) return own;
-		return { ...own, background: bg };
+		const background = !bg || bg === "none" || bg.toLowerCase() === own.background.toLowerCase() ? own.background : bg;
+		const font = themeFont(x);
+		if (background === own.background && !font) return own;
+		const styled = { ...own, background };
+		if (font) for (const role of ["central", "main", "sub", "floating", "summary"] as const) styled[role] = { ...own[role], fontFamily: font };
+		return styled;
 	}
 	const base = THEMES[0];
 	const t: MindTheme = JSON.parse(JSON.stringify(base)) as MindTheme;

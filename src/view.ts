@@ -87,6 +87,12 @@ export class XMindView extends FileView implements HoverParent {
 				void plugin.saveSettings();
 				plugin.refreshGrid();
 			},
+			showGuides: () => plugin.settings.showGuides,
+			setShowGuides: (on) => {
+				plugin.settings.showGuides = on;
+				void plugin.saveSettings();
+				plugin.refreshPanels();
+			},
 			get autoMaxWidth() {
 				return plugin.settings.autoMaxWidth;
 			},

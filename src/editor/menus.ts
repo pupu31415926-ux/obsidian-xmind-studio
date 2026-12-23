@@ -100,6 +100,7 @@ export function showContextMenu(ed: MindMapEditor, at: { x: number; y: number },
 		m.addItem((i) => i.setTitle(tr.compactLayout).setIcon("shrink").setChecked(ed.layoutFlag("compact")).onClick(() => ed.setLayoutFlag("compact", !ed.layoutFlag("compact"))));
 		m.addItem((i) => i.setTitle(tr.equalWidth).setIcon("columns-3").setChecked(ed.layoutFlag("equal-width")).onClick(() => ed.setLayoutFlag("equal-width", !ed.layoutFlag("equal-width"))));
 		m.addItem((i) => i.setTitle(tr.dotGrid).setIcon("grip").setChecked(ed.host.showGrid()).onClick(() => ed.setGrid(!ed.host.showGrid())));
+		m.addItem((i) => i.setTitle(tr.alignGuides).setIcon("align-center-vertical").setChecked(ed.host.showGuides()).onClick(() => ed.host.setShowGuides(!ed.host.showGuides())));
 		m.addSeparator();
 		m.addItem((i) => i.setTitle(tr.theme).setIcon("palette").onClick(() => ed.showThemeMenu(e)));
 		m.addItem((i) => i.setTitle(tr.structure).setIcon("network").onClick(() => ed.showStructureMenu(e)));

@@ -1,7 +1,8 @@
 import { Platform, ToggleComponent } from "obsidian";
 import type { MindMapEditor } from "./editor";
-import { t, bare, fmtT, themeName, structureName, markerGroupName } from "../i18n";
-import { THEMES, parseColor, lineToXMind, shapeToXMind, type ShapeKind, type LineKind } from "../render/themes";
+import { t, bare, currentLang, fmtT, themeName, structureName, markerGroupName } from "../i18n";
+import { THEMES, parseColor, lineToXMind, shapeToXMind, themeFont, type ShapeKind, type LineKind } from "../render/themes";
+import { familyCss, familyList, fontEntries, isInstalled, isSymbolFont, knownFonts, readFonts, searchFonts, type FontEntry, type FontList } from "../render/fonts";
 import { MARKER_GROUPS, drawMarker } from "../render/markers";
 import { STRUCTURES } from "../render/layout";
 import { svgEl } from "../render/svg";
@@ -227,6 +228,14 @@ export class FormatPanel {
 			native.click();
 		});
 
+		this.showPopover(anchor, pop);
+		// keyboard users land on the current colour (or the palette itself)
+		pop.setAttr("tabindex", "-1");
+		(pop.querySelector<HTMLElement>(".xs-palette-swatch.is-active") ?? pop).focus({ preventScroll: true });
+	}
+
+	/** Places a popover at its field and closes it on Escape or a click elsewhere. */
+	private showPopover(anchor: HTMLElement, pop: HTMLElement): void {
 		// place under the field, or above it when there is no room below
 		const rootBox = this.root.getBoundingClientRect();
 		const a = anchor.getBoundingClientRect();
@@ -259,9 +268,121 @@ export class FormatPanel {
 				pop.remove();
 			},
 		};
-		// keyboard users land on the current colour (or the palette itself)
-		pop.setAttr("tabindex", "-1");
-		(pop.querySelector<HTMLElement>(".xs-palette-swatch.is-active") ?? pop).focus({ preventScroll: true });
+	}
+
+	/**
+	 * Font field: shows the font in use and opens the list of fonts on this computer.
+	 * `own` is false when the font comes from the map or theme rather than from the topic.
+	 */
+	private font(parent: HTMLElement, value: string, own: boolean, onChange: (v: string | null) => void): void {
+		const tr = t();
+		const names = familyList(value);
+		const used = names.find(isInstalled) ?? names[0] ?? "";
+		const field = parent.createDiv({ cls: "xs-color-field xs-font-field", attr: { role: "button", tabindex: "0", "aria-haspopup": "listbox" } });
+		field.createSpan({ cls: "xs-color-code", text: used ? fontEntry(used).label : tr.default });
+		if (used && !isInstalled(used)) field.createSpan({ cls: "xs-color-default", text: tr.fontMissing });
+		else if (used && !own) field.createSpan({ cls: "xs-color-default", text: tr.default });
+		setIconFallback(field.createSpan({ cls: "xs-color-chevron" }), ["chevron-down"], "");
+		const open = () => this.openFonts(field, own ? used : "", onChange);
+		field.addEventListener("click", open);
+		field.addEventListener("keydown", (e) => {
+			if (e.key === "Enter" || e.key === " " || e.key === "ArrowDown") {
+				e.preventDefault();
+				open();
+			}
+		});
+	}
+
+	private openFonts(anchor: HTMLElement, current: string, onChange: (v: string | null) => void): void {
+		const wasOpenHere = this.popover?.anchor === anchor;
+		this.closePalette();
+		if (wasOpenHere) return;
+		const tr = t();
+		const pop = this.root.createDiv({ cls: "xs-palette xs-fonts", attr: { role: "dialog", "aria-label": tr.font } });
+		anchor.addClass("is-open");
+		const input = pop.createEl("input", { type: "text", cls: "xs-input xs-font-search", placeholder: tr.fontSearch, attr: { "aria-label": tr.fontSearch, spellcheck: "false" } });
+		const list = pop.createDiv({ cls: "xs-font-list", attr: { role: "listbox" } });
+		const note = pop.createDiv({ cls: "xs-panel-hint xs-font-note" });
+		const pick = (v: string | null) => {
+			this.closePalette();
+			onChange(v);
+			this.ed.focus();
+		};
+
+		let rows: { el: HTMLElement; value: string | null }[] = [];
+		let active = -1;
+		const setActive = (i: number) => {
+			rows[active]?.el.removeClass("is-active");
+			active = Math.max(0, Math.min(rows.length - 1, i));
+			rows[active]?.el.addClass("is-active");
+			rows[active]?.el.scrollIntoView({ block: "nearest" });
+		};
+		const addRow = (text: string, value: string | null, f?: FontEntry) => {
+			const isCurrent = (value ?? "") === current;
+			const el = list.createDiv({ cls: "xs-font-row" + (isCurrent ? " is-current" : ""), attr: { role: "option", "aria-selected": String(isCurrent) } });
+			const name = el.createSpan({ cls: "xs-font-name", text });
+			if (f && !isSymbolFont(f.family)) name.setCssProps({ "--xs-font": familyCss(f.family, "var(--font-interface, sans-serif)") });
+			if (f && !isInstalled(f.family)) el.createSpan({ cls: "xs-font-alias", text: tr.fontMissing });
+			else if (f?.alias) el.createSpan({ cls: "xs-font-alias", text: f.alias });
+			el.addEventListener("click", () => pick(value));
+			rows.push({ el, value });
+		};
+		const group = (title: string, fonts: FontEntry[]) => {
+			if (!fonts.length) return;
+			list.createDiv({ cls: "xs-palette-title xs-font-group", text: title });
+			for (const f of fonts) addRow(f.label, f.family, f);
+		};
+		const used = [...new Set((this.ed.layout?.all ?? []).map((n) => familyList(n.style.fontFamily)[0]).filter(Boolean))];
+		const show = (fonts: FontList | null) => {
+			list.empty();
+			rows = [];
+			active = -1;
+			const query = input.value.trim();
+			const all = fontEntries(fonts?.families ?? [], usesNativeNames());
+			note.setText(!fonts ? tr.fontsLoading : fonts.complete ? "" : tr.fontsPartial);
+			note.toggle(!fonts?.complete);
+			if (!query) {
+				addRow(tr.default, null);
+				group(tr.fontsInMap, fontEntries(used, usesNativeNames()));
+				group(tr.fontsAll, all);
+				const at = rows.map((r) => r.value ?? "").lastIndexOf(current);
+				setActive(at);
+				if (at > 0) rows[at].el.scrollIntoView({ block: "center" });
+				return;
+			}
+			const found = searchFonts(all, query);
+			for (const f of found) addRow(f.label, f.family, f);
+			if (!found.some((f) => [f.label, f.alias, f.family].some((x) => x?.toLowerCase() === query.toLowerCase()))) {
+				// fonts missing from an incomplete list can be entered by name
+				if (isInstalled(query) || (fonts && !fonts.complete)) addRow(fmtT(tr.fontUse, { name: query }), query);
+				else if (!found.length && fonts) {
+					const none = list.createDiv({ cls: "xs-font-row is-none" });
+					none.createSpan({ cls: "xs-font-name", text: query });
+					none.createSpan({ cls: "xs-font-alias", text: tr.fontMissing });
+				}
+			}
+			if (rows.length) setActive(0);
+		};
+		input.addEventListener("input", () => show(knownFonts));
+		input.addEventListener("keydown", (e) => {
+			e.stopPropagation();
+			if (e.isComposing) return;
+			if (e.key === "ArrowDown" || e.key === "ArrowUp") setActive(active + (e.key === "ArrowDown" ? 1 : -1));
+			else if (e.key === "PageDown" || e.key === "PageUp") setActive(active + (e.key === "PageDown" ? 8 : -8));
+			else if (e.key === "Enter") {
+				if (rows[active]) pick(rows[active].value);
+			} else return;
+			e.preventDefault();
+		});
+		this.showPopover(anchor, pop);
+		show(knownFonts);
+		input.focus({ preventScroll: true });
+		let shown = knownFonts?.families.join();
+		void readFonts(this.root.ownerDocument.defaultView ?? window, (fonts) => {
+			const now = fonts.families.join();
+			if (pop.isConnected && now !== shown) show(fonts);
+			shown = now;
+		});
 	}
 
 	/** A group of icon buttons that reads as one segmented control. */
@@ -295,7 +416,10 @@ export class FormatPanel {
 		const tr = t();
 		const cv = this.section(tr.canvasSection, "layout-template");
 		this.color(this.row(cv, tr.background), ed.layout.theme.background, (v) => ed.setBackground(v === "none" ? null : v), false);
+		const mapFont = themeFont(ed.sheet.theme);
+		this.font(this.row(cv, tr.font), mapFont, true, (v) => ed.setMapFont(v));
 		this.switchRow(cv, tr.dotGrid, ed.host.showGrid(), (v) => ed.setGrid(v));
+		this.switchRow(cv, tr.alignGuides, ed.host.showGuides(), (v) => ed.host.setShowGuides(v));
 		this.switchRow(cv, tr.compactLayout, ed.layoutFlag("compact"), (v) => ed.setLayoutFlag("compact", v));
 		this.switchRow(cv, tr.equalWidth, ed.layoutFlag("equal-width"), (v) => ed.setLayoutFlag("equal-width", v));
 
@@ -436,6 +560,7 @@ export class FormatPanel {
 
 		// text
 		const text = this.section(tr.textSection, "type");
+		this.font(this.row(text, tr.font), n.style.fontFamily, has("fo:font-family"), (v) => ed.setStyleProp("fo:font-family", v));
 		const sizes = [10, 11, 12, 13, 14, 15, 16, 18, 20, 22, 24, 26, 28, 32, 36, 40, 48];
 		if (!sizes.includes(n.style.fontSize)) sizes.push(n.style.fontSize);
 		sizes.sort((a, b) => a - b);
@@ -636,6 +761,15 @@ export class FormatPanel {
 		const s = this.section(t().summary, "brackets");
 		this.button(s, t().delete, () => this.ed.deleteSelection(), "xs-btn-danger");
 	}
+}
+
+/** Chinese, Japanese and Korean users know their fonts by the native names. */
+function usesNativeNames(): boolean {
+	return /^(zh|ja|ko)/.test(currentLang());
+}
+
+function fontEntry(family: string): FontEntry {
+	return fontEntries([family], usesNativeNames())[0];
 }
 
 /** Widths to choose from, including the current one when a theme or XMind uses another value. */

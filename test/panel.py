@@ -70,7 +70,7 @@ async def main():
             await pg.locator(".xs-color-field").nth(0).click()
             ok("second click on the field closes it", await J("!document.querySelector('.xs-palette')"))
             # text colour has no "none"
-            n_actions = await J("(()=>{const f=[...document.querySelectorAll('.xs-color-field')];f[2].click();return document.querySelectorAll('.xs-palette-action').length})()")
+            n_actions = await J("(()=>{const f=[...document.querySelectorAll('.xs-color-field:not(.xs-font-field)')];f[2].click();return document.querySelectorAll('.xs-palette-action').length})()")
             ok("text colour palette has no None", n_actions == 2)
             await pg.keyboard.press("Escape")
             # theme colours row uses the map's branch colours

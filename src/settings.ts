@@ -18,6 +18,7 @@ export interface XMindStudioSettings {
 	language: string;
 	panMode: "right" | "left";
 	showGrid: boolean;
+	showGuides: boolean;
 	zoomStep: number;
 	backupLegacy: boolean;
 	exportOptions: ExportSettings;
@@ -36,6 +37,7 @@ export const DEFAULT_SETTINGS: XMindStudioSettings = {
 	language: "auto",
 	panMode: "right",
 	showGrid: true,
+	showGuides: true,
 	zoomStep: 6,
 	backupLegacy: true,
 	exportOptions: { ...DEFAULT_EXPORT },
@@ -99,6 +101,17 @@ export class XMindStudioSettingTab extends PluginSettingTab {
 					this.plugin.settings.showGrid = v;
 					save();
 					this.plugin.refreshGrid();
+				}),
+			);
+
+		new Setting(containerEl)
+			.setName(s.guides)
+			.setDesc(s.guidesDesc)
+			.addToggle((tg) =>
+				tg.setValue(this.plugin.settings.showGuides).onChange((v) => {
+					this.plugin.settings.showGuides = v;
+					save();
+					this.plugin.refreshPanels();
 				}),
 			);
 

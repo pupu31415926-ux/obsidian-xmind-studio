@@ -28,6 +28,8 @@ const ed = new MindMapEditor(host, {
 	zoomStep: () => 6,
 	showGrid: () => (window as any).__grid ?? true,
 	setShowGrid: (on) => { (window as any).__grid = on; },
+	showGuides: () => (window as any).__guides ?? true,
+	setShowGuides: (on) => { (window as any).__guides = on; },
 	autoMaxWidth: 260,
 	panelWidth: 280,
 	onPanelResize: (w) => console.log("panel", w),
@@ -137,7 +139,10 @@ import * as ops from "../src/editor/ops";
 import * as layoutMod from "../src/render/layout";
 import * as exportMod from "../src/editor/export";
 import * as rendererMod from "../src/render/renderer";
-Object.assign(window as any, { ops, layoutMod, exportMod, rendererMod });
+import * as guidesMod from "../src/editor/guides";
+import * as fontsMod from "../src/render/fonts";
+import * as themesMod from "../src/render/themes";
+Object.assign(window as any, { ops, layoutMod, exportMod, rendererMod, guidesMod, fontsMod, themesMod });
 
 /** A second editor with its own host element, e.g. for copying between maps or inside another document. */
 (window as any).mountEditor = (doc: Document = document, overrides: any = {}) => {

@@ -1,6 +1,6 @@
 {
   "name": "xmind-studio",
-  "version": "1.6.0",
+  "version": "1.7.0",
   "description": "Edit and display XMind mind maps in Obsidian",
   "main": "main.js",
   "scripts": {

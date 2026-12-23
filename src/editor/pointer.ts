@@ -1,11 +1,13 @@
+import { Platform } from "obsidian";
 import type { XSheet, XTopic } from "../model/types";
 import { childList, peekChildren } from "../model/tree";
 import { reversedOrder, sideBySide, type LNode } from "../render/layout";
 import { relGeometry, topicRadius, type Pt } from "../render/renderer";
 import { svgEl, fmt } from "../render/svg";
-import { t } from "../i18n";
+import { fmtT, t } from "../i18n";
 import { insertAttached, keepSides, pruneRelationships, removeTopic, rightSide } from "./ops";
 import { DOUBLE_MS, asElement, isInput, cssEscape } from "./util";
+import { alignDragged, drawGuides } from "./guides";
 import type { DropTarget, Hit } from "./types";
 import type { MindMapEditor } from "./editor";
 
@@ -124,7 +126,7 @@ export function onPointerDown(ed: MindMapEditor, e: PointerEvent): void {
 		return;
 	}
 	if (h.toggle) {
-		ed.drag = { kind: "topic", id: h.toggle, sx: e.clientX, sy: e.clientY, moved: false, collapseSel: false, toggle: h.toggle, icon: null, clone: null };
+		ed.drag = { kind: "topic", id: h.toggle, sx: e.clientX, sy: e.clientY, moved: false, collapseSel: false, toggle: h.toggle, icon: null, clone: null, grab: null };
 		return;
 	}
 	if (h.topic) {
@@ -142,7 +144,10 @@ export function onPointerDown(ed: MindMapEditor, e: PointerEvent): void {
 			ed.panel.refresh();
 		} else if (!ed.sel.has(h.topic)) ed.select(h.topic);
 		else collapseSel = ed.sel.size > 1;
-		ed.drag = { kind: "topic", id: h.topic, sx: e.clientX, sy: e.clientY, moved: false, collapseSel, toggle: null, icon: h.icon ?? null, clone: null };
+		// a floating topic stays under the pointer where it was picked up
+		const n = ed.layout.nodes.get(h.topic);
+		const grab = n?.kind === "detached" ? { x: p.x - n.x - n.w / 2, y: p.y - n.y - n.h / 2 } : null;
+		ed.drag = { kind: "topic", id: h.topic, sx: e.clientX, sy: e.clientY, moved: false, collapseSel, toggle: null, icon: h.icon ?? null, clone: null, grab };
 		return;
 	}
 	if (ed.relFrom) ed.cancelRelationship();
@@ -252,8 +257,11 @@ export function onPointerMove(ed: MindMapEditor, e: PointerEvent): void {
 		if (!d.moved) {
 			d.moved = true;
 			ed.lastDown = null;
+			// selecting a topic near the edge scrolls it into view; the map must not slide while dragging
+			ed.stopViewAnimation();
 			d.clone = ed.makeDragClone();
 			ed.canvas.addClass("is-dragging");
+			if (d.grab && ed.host.showGuides() && e.pointerType !== "touch") ed.showHint(fmtT(t().alignHint, { key: Platform.isMacOS ? "⌥" : "Alt" }));
 		}
 		ed.drawDragFeedback(e, d.clone);
 	} else if (d.kind === "resize") {
@@ -362,8 +370,14 @@ export function onPointerUp(ed: MindMapEditor, e: PointerEvent): void {
 			}
 			return;
 		}
-		const drop = ed.computeDrop(e);
-		ed.performDrop(drop);
+		ed.showHint(null);
+		// the target depends on what is being dragged
+		ed.drag = d;
+		try {
+			ed.performDrop(ed.computeDrop(e));
+		} finally {
+			ed.drag = { kind: "none" };
+		}
 	} else if (d.kind === "resize" || d.kind === "imgResize") {
 		ed.showHint(null);
 		if (d.moved) {
@@ -402,11 +416,48 @@ export function computeDrop(ed: MindMapEditor, e: PointerEvent): DropTarget {
 			break;
 		}
 	}
-	if (!best) return { id: null, mode: "float", x: p.x, y: p.y };
+	if (!best) return floatAt(ed, p, e.altKey);
 	if (best.kind === "root" || best.kind === "detached" || best.kind === "summary") return { id: best.id, mode: "child", x: p.x, y: p.y };
 	const rel = sideBySide(best) ? (p.x - best.x) / best.w : (p.y - best.y) / best.h;
 	const mode = rel < 0.28 ? "before" : rel > 0.72 ? "after" : "child";
 	return { id: best.id, mode, x: p.x, y: p.y };
+}
+
+/** All topics that move when these are dragged: they and everything below them. */
+function branchNodes(ed: MindMapEditor, ids: string[]): LNode[] {
+	const out: LNode[] = [];
+	const add = (n: LNode) => {
+		out.push(n);
+		n.children.forEach(add);
+		for (const s of n.summaries) if (s.node) add(s.node);
+	};
+	for (const id of ids) {
+		const n = ed.layout.nodes.get(id);
+		if (n) add(n);
+	}
+	return out;
+}
+
+/** Where a topic lands on blank space. Floating topics keep their grip and snap to others (not with Alt held). */
+function floatAt(ed: MindMapEditor, p: Pt, free: boolean): DropTarget {
+	const d = ed.drag;
+	const n = d.kind === "topic" ? ed.layout.nodes.get(d.id) : undefined;
+	if (d.kind !== "topic" || !d.grab || !n) return { id: null, mode: "float", x: p.x, y: p.y };
+	const drop: DropTarget = { id: null, mode: "float", x: p.x - d.grab.x, y: p.y - d.grab.y };
+	if (free || !ed.host.showGuides()) return drop;
+	// several floating topics move and align as one block
+	const ids = ed.draggedIds();
+	const block = ids.map((id) => ed.layout.nodes.get(id)).filter((x): x is LNode => x?.kind === "detached");
+	const x0 = Math.min(...block.map((b) => b.x));
+	const y0 = Math.min(...block.map((b) => b.y));
+	const box = {
+		x: x0 + drop.x - (n.x + n.w / 2),
+		y: y0 + drop.y - (n.y + n.h / 2),
+		w: Math.max(...block.map((b) => b.x + b.w)) - x0,
+		h: Math.max(...block.map((b) => b.y + b.h)) - y0,
+	};
+	const a = alignDragged(ed, box, new Set(branchNodes(ed, ids).map((x) => x.id)));
+	return { ...drop, x: drop.x + a.dx, y: drop.y + a.dy, guides: a.guides };
 }
 
 export function clearDragLayer(ed: MindMapEditor): void {
@@ -416,6 +467,7 @@ export function clearDragLayer(ed: MindMapEditor): void {
 /** A translucent copy of the dragged topic that follows the pointer. */
 export function makeDragClone(ed: MindMapEditor): SVGGElement | null {
 	const ids = ed.draggedIds();
+	if (ed.drag.kind === "topic" && ed.drag.grab) return cloneBranches(ed, ids);
 	for (const id of ids) ed.content.querySelector(`.xs-topic[data-id="${cssEscape(id)}"]`)?.addClass("is-drag-source");
 	const src = ed.content.querySelector(`.xs-topic[data-id="${cssEscape(ids[0])}"]`);
 	if (!src) return null;
@@ -437,11 +489,36 @@ export function makeDragClone(ed: MindMapEditor): SVGGElement | null {
 	return clone;
 }
 
+/** Floating topics are shown with their whole branches, as they will look once dropped. */
+function cloneBranches(ed: MindMapEditor, ids: string[]): SVGGElement {
+	const moving = new Set(branchNodes(ed, ids).map((n) => n.id));
+	const clone = svgEl("g", { class: "xs-drag-clone" });
+	for (const el of Array.from(ed.content.querySelectorAll(":scope > g > *"))) {
+		// keys look like "t:<id>", "c:<id>" or "br:<id>:right"; boundaries and braces name their owner
+		const key = el.getAttribute("data-key") ?? "";
+		const id = key.slice(key.indexOf(":") + 1).replace(/:(?:right|left)$/, "");
+		const owner = (el.hasAttribute("data-owner") ? el : el.querySelector("[data-owner]"))?.getAttribute("data-owner");
+		// the line from outside to a topic that is dragged out of its branch stays behind
+		if (!(key.startsWith("c:") && ids.includes(id)) && (moving.has(id) || (owner && moving.has(owner)))) {
+			const copy = el.cloneNode(true) as SVGElement;
+			el.addClass("is-drag-source");
+			copy.removeClass("is-selected", "is-drag-source");
+			for (const x of [copy, ...Array.from(copy.querySelectorAll("[data-key], [data-id]"))]) for (const a of ["data-id", "data-key", "data-tx", "data-ty"]) x.removeAttribute(a);
+			copy.querySelectorAll(".xs-toggle, .xs-hover-ring").forEach((x) => x.remove());
+			clone.appendChild(copy);
+		}
+	}
+	return clone;
+}
+
 export function drawDragFeedback(ed: MindMapEditor, e: PointerEvent, clone: SVGGElement | null): void {
-	ed.clearDragLayer();
+	// the clone stays attached: drawing its text anew for every move would be slow
+	for (const el of Array.from(ed.dragLayer.children)) if (el !== clone) el.remove();
 	const drop = ed.computeDrop(e);
 	const p = ed.toMap(e.clientX, e.clientY);
-	const first = ed.layout.nodes.get(ed.draggedIds()[0]);
+	const d = ed.drag;
+	const grab = d.kind === "topic" ? d.grab : null;
+	const first = ed.layout.nodes.get(grab && d.kind === "topic" ? d.id : ed.draggedIds()[0]);
 	if (drop.id) {
 		const n = ed.layout.nodes.get(drop.id);
 		if (n) {
@@ -464,8 +541,11 @@ export function drawDragFeedback(ed: MindMapEditor, e: PointerEvent, clone: SVGG
 		}
 	}
 	if (clone && first) {
-		clone.setAttribute("transform", `translate(${fmt(p.x - first.w / 2)},${fmt(p.y - first.h / 2)})`);
-		ed.dragLayer.appendChild(clone);
+		// a cloned branch is drawn at its old place and shifted, a single topic is drawn at the origin
+		const at = !grab ? { x: p.x - first.w / 2, y: p.y - first.h / 2 } : { x: (drop.id ? p.x - grab.x : drop.x) - first.x - first.w / 2, y: (drop.id ? p.y - grab.y : drop.y) - first.y - first.h / 2 };
+		clone.setAttribute("transform", `translate(${fmt(at.x)},${fmt(at.y)})`);
+		if (clone.parentNode !== ed.dragLayer) ed.dragLayer.appendChild(clone);
+		drawGuides(ed, drop.guides ?? []);
 	} else if (first) {
 		svgEl("rect", { x: fmt(p.x - first.w / 2), y: fmt(p.y - first.h / 2), width: fmt(first.w), height: fmt(first.h), rx: 6, class: "xs-drag-ghost" }, ed.dragLayer);
 	}
@@ -479,13 +559,23 @@ export function performDrop(ed: MindMapEditor, drop: DropTarget): void {
 	const root = ed.sheet.rootTopic;
 	// floating topic simply moved
 	if (drop.mode === "float") {
+		const d = ed.drag;
+		const grabbed = d.kind === "topic" && d.grab ? ed.layout.nodes.get(d.id) : undefined;
+		const exact = (v: number) => Math.round(v * 100) / 100;
 		ed.mutate(() => {
 			const all = ed.index();
 			const sides = rightSide(root);
 			ids.forEach((id, i) => {
 				const ref = all.get(id);
 				if (!ref) return;
-				if (ref.kind === "detached") {
+				const n = ed.layout.nodes.get(id);
+				if (ref.kind === "detached" && grabbed && n) {
+					// all of them move by the same distance and keep their arrangement
+					ref.topic.position = {
+						x: exact(n.x + n.w / 2 + drop.x - (grabbed.x + grabbed.w / 2)),
+						y: exact(n.y + n.h / 2 + drop.y - (grabbed.y + grabbed.h / 2)),
+					};
+				} else if (ref.kind === "detached") {
 					ref.topic.position = { x: Math.round(drop.x), y: Math.round(drop.y + i * 40) };
 				} else {
 					removeTopic(ed.sheet, id, all);
@@ -496,7 +586,8 @@ export function performDrop(ed: MindMapEditor, drop: DropTarget): void {
 			});
 			keepSides(root, sides);
 			pruneRelationships(ed.sheet);
-		});
+			// a floating topic already is where it was dropped: nothing to animate
+		}, { animate: !grabbed });
 		return;
 	}
 	if (!drop.id) return;
