@@ -242,10 +242,25 @@ async def main():
         x, y = await J("(()=>{const id=pop.sheet.rootTopic.children.attached[0].id;window.pid=id;const r=pop.content.querySelector('[data-id=\"'+id+'\"]').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()")
         await pg.mouse.click(x, y)
         await eq("pop-out window: clicking selects", "pop.sel.has(pid)", True)
+
+        async def aim():
+            """Selecting a topic near the edge scrolls it into view: wait until it stands still."""
+            where = "(()=>{const r=pop.content.querySelector('[data-id=\"'+pid+'\"]').getBoundingClientRect();return [r.x+r.width/2,r.y+r.height/2]})()"
+            at = await J(where)
+            for _ in range(40):
+                await pg.wait_for_timeout(100)
+                now = await J(where)
+                if now == at:
+                    break
+                at = now
+            return at
+
+        x, y = await aim()
         await pg.mouse.dblclick(x, y)
         await eq("pop-out window: double click edits", "pop.isEditing()", True)
         await pg.keyboard.press("Escape")
         await J("window.__lastMenu=null")
+        x, y = await aim()
         await pg.mouse.click(x, y, button="right")
         await eq("pop-out window: right click opens the topic menu", "(window.__lastMenu?.items.length ?? 0) > 15", True)
         await J("pop.unload(); popFrame.remove(); window.activeDocument=document; 0")
