@@ -39,4 +39,3 @@ export interface Hit {
 	boundary?: { owner: string; id: string };
 	summary?: { owner: string; id: string };
 }
-

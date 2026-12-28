@@ -105,7 +105,8 @@ export function zoomTo(ed: MindMapEditor, k: number): void {
 	ed.zoomBy(Math.max(MIN_ZOOM, Math.min(MAX_ZOOM, k)) / ed.view.k, rect.width / 2, rect.height / 2, true);
 }
 
-export function fit(ed: MindMapEditor, maxK = 1.5, animate = true): void {
+/** The view that shows the whole map. */
+export function fitView(ed: MindMapEditor, maxK = 1.5): { x: number; y: number; k: number } {
 	const b = ed.layout.bounds;
 	const rect = ed.canvas.getBoundingClientRect();
 	const cw = rect.width || 800;
@@ -113,7 +114,11 @@ export function fit(ed: MindMapEditor, maxK = 1.5, animate = true): void {
 	const bw = b.x1 - b.x0 + 120;
 	const bh = b.y1 - b.y0 + 140;
 	const k = Math.max(0.1, Math.min(maxK, cw / bw, ch / bh));
-	ed.setView({ k, x: cw / 2 - ((b.x0 + b.x1) / 2) * k, y: ch / 2 - ((b.y0 + b.y1) / 2) * k }, animate);
+	return { k, x: cw / 2 - ((b.x0 + b.x1) / 2) * k, y: ch / 2 - ((b.y0 + b.y1) / 2) * k };
+}
+
+export function fit(ed: MindMapEditor, maxK = 1.5, animate = true): void {
+	ed.setView(fitView(ed, maxK), animate);
 }
 
 export function centerRoot(ed: MindMapEditor): void {
@@ -154,13 +159,13 @@ export function ensureVisible(ed: MindMapEditor, id: string): void {
 	if (x !== ed.view.x || y !== ed.view.y) ed.setView({ x, y, k });
 }
 
-/** Topic under a map point (with optional padding), using the layout rather than the DOM. */
-export function topicAt(ed: MindMapEditor, p: Pt, pad = 0): LNode | null {
-	for (let i = ed.layout.all.length - 1; i >= 0; i--) {
-		const n = ed.layout.all[i];
-		if (p.x >= n.x - pad && p.x <= n.x + n.w + pad && p.y >= n.y - pad && p.y <= n.y + n.h + pad) return n;
+/** Topmost topic at a map point (with optional padding), using the layout rather than the DOM. */
+export function topicAt(ed: MindMapEditor, p: Pt, pad = 0, except?: ReadonlySet<LNode>): LNode | null {
+	let hit: LNode | null = null;
+	for (const n of ed.layout.all) {
+		if (p.x >= n.x - pad && p.x <= n.x + n.w + pad && p.y >= n.y - pad && p.y <= n.y + n.h + pad && !except?.has(n)) hit = n;
 	}
-	return null;
+	return hit;
 }
 
 export function editZoom(ed: MindMapEditor): void {

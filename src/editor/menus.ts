@@ -3,7 +3,7 @@ import { peekChildren } from "../model/tree";
 import { STRUCTURES } from "../render/layout";
 import { THEMES } from "../render/themes";
 import { t, themeName, structureName } from "../i18n";
-import { cssEscape, isInput, setIconFallback, showMenu } from "./util";
+import { isInput, setIconFallback, showMenu } from "./util";
 import type { MindMapEditor } from "./editor";
 
 export function onContextMenu(ed: MindMapEditor, e: MouseEvent): void {
@@ -11,7 +11,7 @@ export function onContextMenu(ed: MindMapEditor, e: MouseEvent): void {
 		// the menu key: open the menu at the selected topic
 		e.preventDefault();
 		const id = ed.primary();
-		const el = id ? ed.content.querySelector(`.xs-topic[data-id="${cssEscape(id)}"]`) : null;
+		const el = id ? ed.topicEl(id) : null;
 		if (!el) return;
 		const box = el.getBoundingClientRect();
 		ed.showContextMenu({ x: box.left + 8, y: box.bottom }, el);

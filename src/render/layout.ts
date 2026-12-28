@@ -1,11 +1,13 @@
 import { familyCss } from "./fonts";
-import type { XSheet, XTopic, XBoundary, XSummary } from "../model/types";
+import { FONT_STACK, textBlock } from "./measure";
+import type { StyleProps, XSheet, XTopic, XBoundary, XSummary } from "../model/types";
+import { extensionValue, setExtensionValue } from "../model/extensions";
 import { peekChildren, parseRange, countDescendants } from "../model/tree";
 import { applyXMindProps, contrastText, contrastRatio, mix, luminance, type MindTheme, type TopicStyle, themeFromXMind } from "./themes";
 
 export type Dir = "right" | "left" | "down" | "up";
 export type StructKind = "map" | "logic" | "org" | "tree" | "brace" | "timeline";
-export type Role = "central" | "main" | "sub" | "floating" | "summary";
+export type Role = "central" | "main" | "sub" | "floating" | "summary" | "callout";
 
 export interface Box {
 	x0: number;
@@ -26,7 +28,7 @@ export interface LNode {
 	id: string;
 	topic: XTopic;
 	parent: LNode | null;
-	kind: "root" | "attached" | "detached" | "summary";
+	kind: "root" | "attached" | "detached" | "summary" | "callout";
 	role: Role;
 	index: number;
 	style: TopicStyle;
@@ -39,7 +41,8 @@ export interface LNode {
 	w: number;
 	h: number;
 	/** Content layout relative to node top-left. */
-	lines: string[];
+	lines: readonly string[];
+	lineWidths: readonly number[];
 	font: string;
 	lineHeight: number;
 	textX: number;
@@ -58,6 +61,8 @@ export interface LNode {
 	/** Direction from the parent towards this node (where the parent's connector arrives). */
 	side: Dir;
 	children: LNode[];
+	/** Speech bubbles attached to the topic. */
+	callouts: LNode[];
 	summaries: { data: XSummary; node: LNode | null; brace: Box; dir: Dir; range: [number, number] }[];
 	boundaries: { data: XBoundary; box: Box }[];
 	collapsed: boolean;
@@ -76,132 +81,16 @@ export interface MapLayout {
 	root: LNode;
 	floating: LNode[];
 	nodes: Map<string, LNode>;
+	/** Where boundaries are drawn: relationships may end at them. */
+	boundaries: Map<string, Box>;
 	all: LNode[];
 	bounds: Box;
-}
-
-const FONT_STACK = '-apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Noto Sans CJK SC", Helvetica, Arial, sans-serif';
-
-let measureCtx: CanvasRenderingContext2D | null = null;
-function ctx(): CanvasRenderingContext2D {
-	if (!measureCtx) {
-		const c2 = createEl("canvas").getContext("2d");
-		if (!c2) throw new Error("Canvas 2D is not available");
-		measureCtx = c2;
-	}
-	return measureCtx;
 }
 
 export function fontString(s: TopicStyle): string {
 	const fam = familyCss(s.fontFamily, FONT_STACK);
 	const weight = s.fontWeight === "bold" ? "700" : s.fontWeight === "normal" ? "400" : s.fontWeight;
 	return `${s.fontStyle === "italic" ? "italic " : ""}${weight} ${s.fontSize}px ${fam}`;
-}
-
-export function measure(text: string, font: string): number {
-	const c = ctx();
-	c.font = font;
-	return c.measureText(text).width;
-}
-
-const CJK = /[\u2E80-\u9FFF\uAC00-\uD7AF\uF900-\uFAFF\uFF00-\uFFEF\u3000-\u303F]/;
-
-/** Punctuation that must not start a line (closing) or end one (opening) in CJK text. */
-const NO_LINE_START = /^[、。，．：；！？）］｝〉》」』】〕〗’”…—～·,.:;!?)\]}%‰°]$/;
-const NO_LINE_END = /[（［｛〈《「『【〔〖‘“([{]$/;
-
-export function wrapText(text: string, font: string, maxW: number): string[] {
-	const out: string[] = [];
-	const paragraphs = (text || "").split(/\r?\n/);
-	for (const para of paragraphs) {
-		if (measure(para, font) <= maxW) {
-			out.push(para);
-			continue;
-		}
-		// tokens: words (with trailing space) or single CJK chars
-		const tokens: string[] = [];
-		let buf = "";
-		for (const ch of para) {
-			const cjk = CJK.test(ch);
-			if (cjk && buf) {
-				tokens.push(buf);
-				buf = "";
-			}
-			// keep punctuation with the character or word it belongs to
-			const prev = buf ? "" : tokens[tokens.length - 1] ?? "";
-			const glue = !!prev && prev.length < 40 && !prev.endsWith(" ");
-			if (glue && ch !== " " && NO_LINE_END.test(prev)) {
-				tokens.pop();
-				if (cjk) tokens.push(prev + ch);
-				else buf = prev + ch;
-			} else if (glue && NO_LINE_START.test(ch)) {
-				tokens[tokens.length - 1] = prev + ch;
-			} else if (cjk) {
-				tokens.push(ch);
-			} else if (ch === " ") {
-				buf += ch;
-				tokens.push(buf);
-				buf = "";
-			} else buf += ch;
-		}
-		if (buf) tokens.push(buf);
-		let line = "";
-		for (const tok of tokens) {
-			const cand = line + tok;
-			if (measure(cand.trimEnd(), font) <= maxW) {
-				line = cand;
-				continue;
-			}
-			if (line) out.push(line.trimEnd());
-			line = tok.trimStart();
-			// a single word wider than the topic (a long URL): break inside it
-			while (line.length > 1 && measure(line.trimEnd(), font) > maxW) {
-				const i = fittingLength(line, font, maxW);
-				if (i >= line.length) break;
-				out.push(line.slice(0, i));
-				line = line.slice(i);
-			}
-		}
-		out.push(line.trimEnd());
-	}
-	return out.length ? out : [""];
-}
-
-/** How many characters of a word fit into maxW (at least one; never splits an emoji). */
-function fittingLength(word: string, font: string, maxW: number): number {
-	let lo = 1;
-	let hi = word.length;
-	while (lo < hi) {
-		const mid = (lo + hi + 1) >> 1;
-		if (measure(word.slice(0, mid), font) <= maxW) lo = mid;
-		else hi = mid - 1;
-	}
-	const c = word.charCodeAt(lo - 1);
-	if (c >= 0xd800 && c <= 0xdbff) return lo > 1 ? lo - 1 : 2;
-	return lo;
-}
-
-/**
- * Wrapped lines and their width by font, limit and text. Measuring text is by far the slowest part
- * of a layout, and between two layouts almost no title changes.
- */
-interface TextBlock {
-	lines: string[];
-	width: number;
-}
-const TEXT_CACHE_MAX = 20000;
-const textCache = new Map<string, TextBlock>();
-
-function textBlock(text: string, font: string, maxW: number): TextBlock {
-	const key = `${font}\u0000${maxW}\u0000${text}`;
-	let b = textCache.get(key);
-	if (!b) {
-		const lines = wrapText(text, font, maxW);
-		b = { lines, width: Math.max(0, ...lines.map((l) => measure(l, font))) };
-		if (textCache.size >= TEXT_CACHE_MAX) textCache.clear();
-		textCache.set(key, b);
-	}
-	return b;
 }
 
 export const DEFAULT_AUTO_WIDTH = 260;
@@ -256,6 +145,7 @@ const NORMAL_GAP = {
 	summaryBrace: 14,
 	summaryGap: 12,
 	boundaryPad: 9,
+	callout: 11,
 };
 
 type Gaps = typeof NORMAL_GAP;
@@ -275,6 +165,7 @@ const COMPACT_GAP: Gaps = {
 	summaryBrace: 12,
 	summaryGap: 9,
 	boundaryPad: 7,
+	callout: 9,
 };
 
 /** Gaps of the layout being computed (layouts run synchronously, one at a time). */
@@ -287,24 +178,11 @@ export const LAYOUT_PROVIDER = "org.xmind-studio.layout";
 export type SheetFlag = "compact" | "equal-width";
 
 export function getSheetFlag(sheet: XSheet, name: SheetFlag): boolean {
-	const ext = sheet.extensions?.find((e) => e.provider === LAYOUT_PROVIDER);
-	const content = Array.isArray(ext?.content) ? (ext?.content as { name: string; content: string }[]) : [];
-	return content.some((c) => c.name === name && c.content === "true");
+	return extensionValue(sheet, LAYOUT_PROVIDER, name) === "true";
 }
 
 export function setSheetFlag(sheet: XSheet, name: SheetFlag, on: boolean): void {
-	if (!sheet.extensions) sheet.extensions = [];
-	let ext = sheet.extensions.find((e) => e.provider === LAYOUT_PROVIDER);
-	if (!ext) {
-		ext = { provider: LAYOUT_PROVIDER, content: [] };
-		sheet.extensions.push(ext);
-	}
-	let content = (Array.isArray(ext.content) ? ext.content : []) as { name: string; content: string }[];
-	content = content.filter((c) => c.name !== name);
-	if (on) content.push({ name, content: "true" });
-	ext.content = content;
-	if (!content.length) sheet.extensions = sheet.extensions.filter((e) => e !== ext);
-	if (!sheet.extensions.length) delete sheet.extensions;
+	setExtensionValue(sheet, LAYOUT_PROVIDER, name, on ? "true" : null);
 }
 
 export interface LayoutOptions {
@@ -322,10 +200,21 @@ export function layoutSheet(sheet: XSheet, opts: LayoutOptions): MapLayout {
 	const all: LNode[] = [];
 	const darkBg = luminance(theme.background) < 0.25;
 
-	const resolveStyle = (topic: XTopic, role: Role, branch: string): Pick<LNode, "style" | "fill" | "text" | "border" | "line"> => {
-		const base = role === "central" ? theme.central : role === "main" ? theme.main : role === "sub" ? theme.sub : role === "floating" ? theme.floating : theme.summary;
-		const style: TopicStyle = { ...base };
-		applyXMindProps(style, topic.style?.properties);
+	type Look = Pick<LNode, "style" | "fill" | "text" | "border" | "line">;
+	// most topics look like the theme says: worked out once per level and branch colour, and shared
+	const looks = new Map<string, Look>();
+	const resolveStyle = (topic: XTopic, role: Role, branch: string): Look => {
+		const props = topic.style?.properties;
+		if (props && Object.keys(props).length) return makeLook(role, branch, props);
+		const key = `${role} ${branch}`;
+		let look = looks.get(key);
+		if (!look) looks.set(key, (look = makeLook(role, branch)));
+		return look;
+	};
+	const makeLook = (role: Role, branch: string, props?: StyleProps): Look => {
+		const base = theme[role];
+		const style: TopicStyle = props ? { ...base } : base;
+		applyXMindProps(style, props);
 		const conc = (c: string): string => {
 			if (c === "branch") return branch;
 			if (c === "branch-light") return darkBg ? mix(branch, theme.background, 0.65) : mix(branch, "#FFFFFF", 0.83);
@@ -339,6 +228,7 @@ export function layoutSheet(sheet: XSheet, opts: LayoutOptions): MapLayout {
 		return { style, fill, text, border: conc(style.borderColor), line: conc(style.lineColor) };
 	};
 
+	const branchColor = (i: number): string => theme.branchColors[i % theme.branchColors.length] ?? "#7A869A";
 	const build = (topic: XTopic, parent: LNode | null, kind: LNode["kind"], role: Role, index: number, branch: string): LNode => {
 		const st = resolveStyle(topic, role, branch);
 		const attached = peekChildren(topic, "attached");
@@ -355,6 +245,7 @@ export function layoutSheet(sheet: XSheet, opts: LayoutOptions): MapLayout {
 			w: 0,
 			h: 0,
 			lines: [],
+			lineWidths: [],
 			font: "",
 			lineHeight: 0,
 			textX: 0,
@@ -370,10 +261,11 @@ export function layoutSheet(sheet: XSheet, opts: LayoutOptions): MapLayout {
 			vsign: 1,
 			side: "right",
 			children: [],
+			callouts: [],
 			summaries: [],
 			boundaries: [],
 			collapsed: folded && attached.length > 0,
-			hiddenCount: folded ? countDescendants(topic) : 0,
+			hiddenCount: folded ? countDescendants(topic, ["callout"]) : 0,
 			hasChildren: attached.length > 0,
 			rx: 0,
 			ry: 0,
@@ -384,10 +276,10 @@ export function layoutSheet(sheet: XSheet, opts: LayoutOptions): MapLayout {
 		nodes.set(topic.id, n);
 		all.push(n);
 		measureNode(n, opts);
+		n.callouts = peekChildren(topic, "callout").map((c, i) => build(c, n, "callout", "callout", i, branch));
 		if (!n.collapsed) {
-			const palette = theme.branchColors;
 			attached.forEach((c, i) => {
-				const childBranch = kind === "root" ? palette[i % palette.length] : branch;
+				const childBranch = kind === "root" ? branchColor(i) : branch;
 				const childRole: Role = kind === "root" ? "main" : "sub";
 				n.children.push(build(c, n, "attached", childRole, i, childBranch));
 			});
@@ -407,10 +299,10 @@ export function layoutSheet(sheet: XSheet, opts: LayoutOptions): MapLayout {
 	};
 
 	const rootTopic = sheet.rootTopic;
-	const root = build(rootTopic, null, "root", "central", 0, theme.branchColors[0]);
+	const root = build(rootTopic, null, "root", "central", 0, branchColor(0));
 	const attachedCount = peekChildren(rootTopic, "attached").length;
 	const floating = peekChildren(rootTopic, "detached").map((t, j) =>
-		build(t, root, "detached", "floating", j, theme.branchColors[(attachedCount + j) % theme.branchColors.length]),
+		build(t, root, "detached", "floating", j, branchColor(attachedCount + j)),
 	);
 
 	// ---- equal sibling widths ----
@@ -448,10 +340,12 @@ export function layoutSheet(sheet: XSheet, opts: LayoutOptions): MapLayout {
 	};
 	grow(root);
 	floating.forEach(grow);
-	return { theme, root, floating, nodes, all, bounds };
+	const boundaries = new Map<string, Box>();
+	for (const n of all) for (const b of n.boundaries) boundaries.set(b.data.id, shift(b.box, n.x, n.y));
+	return { theme, root, floating, nodes, boundaries, all, bounds };
 
 	function placeAbsolute(n: LNode) {
-		for (const c of n.children) {
+		for (const c of [...n.children, ...n.callouts]) {
 			c.x = n.x + c.rx;
 			c.y = n.y + c.ry;
 			placeAbsolute(c);
@@ -478,6 +372,7 @@ function measureNode(n: LNode, opts: LayoutOptions): void {
 	const title = n.topic.title ?? "";
 	const block = textBlock(title, font, maxW);
 	n.lines = block.lines;
+	n.lineWidths = block.widths;
 	n.textW = fixed || Math.max(s.fontSize * 0.6, block.width);
 	n.fixedWidth = !!fixed;
 	const textH = n.lines.length * lh;
@@ -585,6 +480,10 @@ function shift(b: Box, dx: number, dy: number): Box {
 function childBox(c: LNode): Box {
 	return shift(c.sub, c.rx, c.ry);
 }
+/** The space several children take up together; null without any. */
+function unionOf(kids: LNode[]): Box | null {
+	return kids.reduce<Box | null>((all, k) => (all ? union(all, childBox(k)) : childBox(k)), null);
+}
 
 function inheritFor(parentKind: StructKind, parentDir: Dir, vsign: 1 | -1): { kind: StructKind; dir: Dir; vsign: 1 | -1 } {
 	if (parentKind === "map") return { kind: "logic", dir: parentDir, vsign };
@@ -613,6 +512,7 @@ function layoutNode(n: LNode, kind: StructKind, dir: Dir, vsign: 1 | -1): void {
 		else if (kind === "tree") box = layoutTree(n, kids, dir, vsign, box);
 		else box = layoutStack(n, kids, kind, dir, box);
 	}
+	box = layoutCallouts(n, box);
 	// summaries that were not handled by a group (e.g. tree/timeline)
 	box = layoutSummaries(n, box);
 	box = layoutBoundaries(n, box);
@@ -669,6 +569,7 @@ function contour(c: LNode): Box[] {
 			if (sm.node) extra.push(shift(sm.node.sub, ox + sm.node.rx, oy + sm.node.ry));
 		}
 		for (const bd of n.boundaries) extra.push(shift(bd.box, ox, oy));
+		for (const co of n.callouts) extra.push(shift(co.sub, ox + co.rx, oy + co.ry));
 	};
 	visit(c, 0, 0, 0);
 	return [...levels.filter(Boolean), ...extra];
@@ -689,7 +590,7 @@ function layoutStack(n: LNode, kids: LNode[], kind: StructKind, dir: Dir, box: B
 	kids.forEach((c, k) => {
 		c.side = dir;
 		layoutNode(c, childFlow.kind, childFlow.dir, childFlow.vsign);
-		const i = idx[k];
+		const i = idx[k] ?? k;
 		if (packed) {
 			if (horizontal) c.rx = dir === "right" ? n.w + gapMain : -gapMain - c.w;
 			else c.ry = dir === "down" ? n.h + gapMain : -gapMain - c.h;
@@ -720,11 +621,17 @@ function layoutStack(n: LNode, kids: LNode[], kind: StructKind, dir: Dir, box: B
 			cursor += c.sub.x1 - c.sub.x0 + boundaryPadAfter(n, i) + gapCross;
 		}
 	});
+	if (!horizontal) {
+		// callouts between the two levels need room of their own
+		const reach = (c: LNode, co: LNode) => (dir === "down" ? -(co.ry + co.sub.y0) : co.ry + co.sub.y1 - c.h);
+		const room = kids.reduce((max, c) => c.callouts.reduce((m, co) => Math.max(m, reach(c, co)), max), 0);
+		for (const c of kids) c.ry += dir === "down" ? room : -room;
+	}
 	// centre the parent between its first and last child topics
 	let offset = 0;
-	if (kids.length) {
-		const first = kids[0];
-		const last = kids[kids.length - 1];
+	const first = kids[0];
+	const last = kids[kids.length - 1];
+	if (first && last) {
 		const mid = horizontal ? (first.ry + first.h / 2 + last.ry + last.h / 2) / 2 : (first.rx + first.w / 2 + last.rx + last.w / 2) / 2;
 		offset = (horizontal ? n.h / 2 : n.w / 2) - mid;
 	}
@@ -742,20 +649,16 @@ function layoutMap(n: LNode, box: Box): Box {
 	const cls = n.topic.structureClass ?? "";
 	let rightCount = Math.ceil(kids.length / 2);
 	if (cls.includes("unbalanced")) {
-		const ext = n.topic.extensions?.find((e) => e.provider === "org.xmind.ui.map.unbalanced");
-		const content = ext?.content as { name: string; content: string }[] | undefined;
-		const rn = content?.find((c) => c.name === "right-number")?.content;
-		if (rn !== undefined && !isNaN(parseInt(rn, 10))) rightCount = Math.min(kids.length, Math.max(0, parseInt(rn, 10)));
+		const stored = parseInt(extensionValue(n.topic, "org.xmind.ui.map.unbalanced", "right-number") ?? "", 10);
+		if (!isNaN(stored)) rightCount = Math.min(kids.length, Math.max(0, stored));
 	}
 	const anticlockwise = cls.includes("anticlockwise");
-	const rightIdx: number[] = [];
-	const leftIdx: number[] = [];
-	kids.forEach((_, i) => (i < rightCount ? rightIdx : leftIdx).push(i));
-	if (!anticlockwise) leftIdx.reverse();
-	const right = rightIdx.map((i) => kids[i]);
-	const left = leftIdx.map((i) => kids[i]);
-	if (right.length) box = union(box, layoutStack(n, right, "map", "right", emptyBox(n), rightIdx));
-	if (left.length) box = union(box, layoutStack(n, left, "map", "left", emptyBox(n), leftIdx));
+	const right = kids.slice(0, rightCount);
+	const left = kids.slice(rightCount);
+	if (!anticlockwise) left.reverse();
+	const places = (side: LNode[]) => side.map((k) => k.index);
+	if (right.length) box = union(box, layoutStack(n, right, "map", "right", emptyBox(n), places(right)));
+	if (left.length) box = union(box, layoutStack(n, left, "map", "left", emptyBox(n), places(left)));
 	return box;
 }
 
@@ -793,14 +696,28 @@ function layoutTimeline(n: LNode, box: Box): Box {
 	return box;
 }
 
+/** Callouts sit above their topic, or below it where the branches grow upwards. */
+function layoutCallouts(n: LNode, box: Box): Box {
+	const up = !((n.struct === "org" || n.struct === "tree") && n.vsign < 0);
+	let edge = up ? 0 : n.h;
+	for (const c of n.callouts) {
+		c.side = up ? "up" : "down";
+		layoutNode(c, "logic", "right", 1);
+		c.rx = (n.w - c.w) / 2;
+		c.ry = up ? edge - GAP.callout - c.sub.y1 : edge + GAP.callout - c.sub.y0;
+		edge = up ? c.ry + c.sub.y0 : c.ry + c.sub.y1;
+		box = union(box, childBox(c));
+	}
+	return box;
+}
+
 function layoutSummaries(n: LNode, box: Box): Box {
 	for (const s of n.summaries) {
 		const [a, b] = s.range;
 		const kids = n.children.slice(a, b + 1);
-		if (!kids.length) continue;
-		let range = childBox(kids[0]);
-		for (const k of kids) range = union(range, childBox(k));
-		const ks = kids[0].side;
+		const range = unionOf(kids);
+		const ks = kids[0]?.side;
+		if (!range || !ks) continue;
 		const side: Dir = n.struct === "org" ? ks : ks === "left" ? "left" : "right";
 		s.dir = side;
 		const bw = GAP.summaryBrace;
@@ -838,10 +755,8 @@ function layoutBoundaries(n: LNode, box: Box): Box {
 			inner = { ...box };
 		} else {
 			const r = parseRange(b.range) as [number, number];
-			const kids = n.children.slice(r[0], r[1] + 1);
-			if (!kids.length) continue;
-			inner = childBox(kids[0]);
-			for (const k of kids) inner = union(inner, childBox(k));
+			inner = unionOf(n.children.slice(r[0], r[1] + 1));
+			if (!inner) continue;
 		}
 		const bx: Box = { x0: inner.x0 - pad, y0: inner.y0 - pad - (b.title ? 14 : 0), x1: inner.x1 + pad, y1: inner.y1 + pad };
 		n.boundaries.push({ data: b, box: bx });

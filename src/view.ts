@@ -1,33 +1,64 @@
 import { FileView, type HoverParent, type HoverPopover, Menu, Notice, TFile, WorkspaceLeaf } from "obsidian";
 import type XMindStudioPlugin from "./main";
 import { MindMapEditor } from "./editor/editor";
-import { readWorkbook, writeWorkbook } from "./model/xmind-io";
+import { fingerprint } from "./model/fingerprint";
+import { errorText, MapFileError, readWorkbook, writeWorkbook } from "./model/xmind-io";
 import { resolveSubpath } from "./model/tree";
-import { t } from "./i18n";
+import type { XWorkbook } from "./model/types";
+import { fmtT, t } from "./i18n";
 import { chooseConflict } from "./editor/modals";
 
-const THUMB = "Thumbnails/thumbnail.png";
+const PREVIEW = "Thumbnails/thumbnail.png";
 
 export const VIEW_TYPE = "xmind-studio-view";
+
+/** A file and what we know of its content on disk. */
+interface DiskState {
+	readonly file: TFile;
+	/** Modification time when we last read or wrote it. */
+	mtime: number;
+	/** Fingerprint of the content we last read or wrote. */
+	print: Promise<string>;
+}
+
+interface SaveOptions {
+	/** The map is being closed: this is the last chance. */
+	final?: boolean;
+	/** Draw the preview image stored in the file anew. */
+	preview?: boolean;
+	/** The user chose to replace a version written by someone else. */
+	overwrite?: boolean;
+}
 
 export class XMindView extends FileView implements HoverParent {
 	editor: MindMapEditor | null = null;
 	hoverPopover: HoverPopover | null = null;
 	private saveTimer: number | null = null;
+	/** There are edits that are not in the file yet. */
 	private dirty = false;
-	private saving = false;
+	/** The write in progress. */
+	private saving: Promise<void> | null = null;
+	/** The file changed while we were writing it. */
+	private lookAgain = false;
 	private conflictOpen = false;
-	/** mtime of the file as we last read or wrote it. */
-	private knownMtime: number | null = null;
-	private legacyOriginal: ArrayBuffer | null = null;
-	private lastThumbAt = 0;
-	/** Content of the file as we last read or wrote it. */
-	private knownBytes: ArrayBuffer | null = null;
+	/** The file the editor shows; null while nothing may be saved (loading, closed, unreadable). */
+	private disk: DiskState | null = null;
+	/** The sheets as they are in the file. */
+	private savedSheets: readonly string[] | null = null;
+	/** Counts loads, so one that finishes late is recognised. */
+	private turn = 0;
+	/** What to keep a copy of before the first save (a converted or repaired file). */
+	private original: { data: ArrayBuffer; suffix: string; notice: string } | null = null;
+	/** Failed attempts to save since the last one that worked. */
+	private failures = 0;
+	/** How long it took to pack and write the file the last time (ms). */
+	private saveCost = 0;
+	private lastPreviewAt = 0;
+	private previewStale = false;
 	/** Sheet or topic to show once the file is loaded ("#…" of the link that opened it). */
 	private pendingSubpath: string | null = null;
-	private savePromise: Promise<void> | null = null;
-	private thumbStale = false;
 	private errorEl: HTMLElement | null = null;
+	private unreadable: { file: TFile; mtime: number } | null = null;
 
 	constructor(leaf: WorkspaceLeaf, private plugin: XMindStudioPlugin) {
 		super(leaf);
@@ -39,19 +70,19 @@ export class XMindView extends FileView implements HoverParent {
 		return VIEW_TYPE;
 	}
 
-	getDisplayText(): string {
+	override getDisplayText(): string {
 		return this.file?.basename ?? "XMind";
 	}
 
-	getIcon(): string {
+	override getIcon(): string {
 		return "network";
 	}
 
-	canAcceptExtension(extension: string): boolean {
+	override canAcceptExtension(extension: string): boolean {
 		return extension === "xmind";
 	}
 
-	async onOpen(): Promise<void> {
+	override async onOpen(): Promise<void> {
 		this.contentEl.addClass("xs-view");
 	}
 
@@ -68,39 +99,25 @@ export class XMindView extends FileView implements HoverParent {
 			pickVaultImage: () => plugin.pickVaultImage(),
 			exportFiles: (files) => plugin.exportFiles(this.file, files),
 			exportSettings: () => ({ ...plugin.settings.exportOptions }),
-			setExportSettings: (o) => {
-				plugin.settings.exportOptions = { ...o };
-				void plugin.saveSettings();
-			},
+			setExportSettings: (o) => plugin.changeSettings({ exportOptions: { ...o } }),
 			createNote: (name, content) => plugin.createNote(this.file, name, content),
 			baseName: () => this.file?.basename ?? "mind map",
 			sourcePath: () => this.file?.path ?? "",
 			vaultLink: (href, title) => plugin.vaultLink(href, title, this.file?.path ?? ""),
-			copyTopicLink: (id, title) => plugin.copyTopicLink(this.file, id, title),
+			copyTopicLink: (id, title) => plugin.copyTopicLink(this.file, id, title, this.contentEl),
 			showPanel: plugin.settings.showPanel,
 			defaultTheme: plugin.settings.defaultTheme,
 			panMode: () => plugin.settings.panMode,
 			zoomStep: () => plugin.settings.zoomStep,
 			showGrid: () => plugin.settings.showGrid,
-			setShowGrid: (on) => {
-				plugin.settings.showGrid = on;
-				void plugin.saveSettings();
-				plugin.refreshGrid();
-			},
+			setShowGrid: (on) => plugin.changeSettings({ showGrid: on }),
 			showGuides: () => plugin.settings.showGuides,
-			setShowGuides: (on) => {
-				plugin.settings.showGuides = on;
-				void plugin.saveSettings();
-				plugin.refreshPanels();
-			},
+			setShowGuides: (on) => plugin.changeSettings({ showGuides: on }),
 			get autoMaxWidth() {
 				return plugin.settings.autoMaxWidth;
 			},
 			panelWidth: plugin.settings.panelWidth,
-			onPanelResize: (w) => {
-				plugin.settings.panelWidth = w;
-				void plugin.saveSettings();
-			},
+			onPanelResize: (w) => plugin.changeSettings({ panelWidth: w }),
 		});
 		this.addChild(editor);
 		this.editor = editor;
@@ -127,14 +144,15 @@ export class XMindView extends FileView implements HoverParent {
 	}
 
 	/** Links such as [[map.xmind#Sheet 2]] or [[map.xmind#^topic-id]] open at that place. */
-	setEphemeralState(state: unknown): void {
+	override setEphemeralState(state: unknown): void {
 		super.setEphemeralState(state);
 		const { subpath, focus } = (state ?? {}) as { subpath?: unknown; focus?: unknown };
 		// the tab was activated with the keyboard: shortcuts should work without a click first
-		if (focus && this.editor && !this.contentEl.contains(this.contentEl.ownerDocument.activeElement)) this.editor.focus();
+		if (focus && !this.hasFocus()) this.editor?.focus();
 		if (typeof subpath !== "string" || !subpath) return;
 		this.pendingSubpath = subpath;
-		if (this.editor?.wb) this.showSubpath();
+		// while a file is still being read, it is shown when that is done
+		if (this.disk) this.showSubpath();
 	}
 
 	private showSubpath(): void {
@@ -146,101 +164,130 @@ export class XMindView extends FileView implements HoverParent {
 		if (target.topicId) ed.reveal(target.topicId);
 	}
 
-	async onLoadFile(file: TFile): Promise<void> {
+	override async onLoadFile(file: TFile): Promise<void> {
+		const turn = ++this.turn;
+		// until the new file is here there is nothing to save
+		this.disk = null;
+		this.dirty = false;
 		this.errorEl?.remove();
 		this.errorEl = null;
 		try {
+			const { mtime } = file.stat;
 			const data = await this.app.vault.readBinary(file);
+			// another file was opened while this one was being read
+			if (turn !== this.turn) return;
 			const wb = readWorkbook(data);
-			// keep the original bytes of an XMind 8 file so it can be backed up before the first save
-			this.legacyOriginal = wb.legacy ? data : null;
-			this.knownMtime = file.stat.mtime;
-			this.knownBytes = data;
-			this.thumbStale = false;
-			this.dirty = false;
+			this.accept(file, mtime, wb, data);
 			const ed = this.ensureEditor();
 			ed.loadWorkbook(wb);
-			if (wb.legacy) new Notice(t().legacyConverted);
+			this.savedSheets = ed.snapshot().sheets;
 			this.showSubpath();
 			// maps opened in the background (at startup, in another pane) must not take the keyboard
 			window.setTimeout(() => {
-				if (this.editor === ed && this.app.workspace.getActiveViewOfType(XMindView) === this) ed.focus();
+				if (this.editor === ed && !this.hasFocus() && this.app.workspace.getActiveViewOfType(XMindView) === this) ed.focus();
 			}, 50);
 		} catch (e) {
-			console.error("XMind Studio:", e);
-			// the editor may still hold the previous file, which must never be written into this one
-			this.dropEditor();
-			this.dirty = false;
-			this.thumbStale = false;
-			this.knownMtime = file.stat.mtime;
-			this.knownBytes = null;
-			this.errorEl = this.contentEl.createDiv({ cls: "xs-error" });
-			this.errorEl.createEl("h3", { text: t().loadFailed });
-			this.errorEl.createEl("pre", { text: String((e as Error).message ?? e) });
+			if (turn === this.turn) this.showError(file, e);
 		}
 	}
 
-	async onUnloadFile(file: TFile): Promise<void> {
-		await this.flush(file, true);
+	/** Remembers a file as it was just read (`mtime`: from before reading it). */
+	private accept(file: TFile, mtime: number, wb: XWorkbook, data: ArrayBuffer): void {
+		this.disk = { file, mtime, print: fingerprint(data) };
+		this.dirty = false;
+		this.previewStale = false;
+		this.failures = 0;
+		// kept until the first save, which would overwrite what could not be read or converted
+		this.original = wb.legacy ? { data, suffix: t().legacyBackupSuffix, notice: t().legacyBackupSaved } : wb.dropped ? { data, suffix: t().repairedSuffix, notice: t().originalSaved } : null;
+		if (wb.legacy) new Notice(t().legacyConverted);
+		if (wb.dropped) new Notice(t().repaired, 12000);
 	}
 
-	async onClose(): Promise<void> {
-		await this.flush(undefined, true);
+	private showError(file: TFile, e: unknown): void {
+		console.error("XMind Studio:", e);
+		// the editor may still hold the previous file, which must never be written into this one
+		this.dropEditor();
+		this.disk = null;
+		this.unreadable = { file, mtime: file.stat.mtime };
+		const reason = e instanceof MapFileError ? { damaged: t().errDamaged, password: t().errPassword, empty: t().errEmpty }[e.reason] : null;
+		this.errorEl = this.contentEl.createDiv({ cls: "xs-error" });
+		this.errorEl.createEl("h3", { text: t().loadFailed });
+		if (reason) this.errorEl.createEl("p", { text: reason });
+		this.errorEl.createEl("pre", { text: errorText(e) });
 	}
 
-	/** True when the file on disk was changed by someone else since we last read or wrote it. */
-	private changedOnDisk(file: TFile): boolean {
-		return this.knownMtime !== null && Math.abs(file.stat.mtime - this.knownMtime) > 2;
+	override async onUnloadFile(_file: TFile): Promise<void> {
+		await this.flush(true);
+		this.turn++;
+		this.disk = null;
 	}
+
+	override async onClose(): Promise<void> {
+		await this.flush(true);
+		this.turn++;
+	}
+
+	private hasFocus(): boolean {
+		return this.contentEl.contains(this.contentEl.ownerDocument.activeElement);
+	}
+
+	/* ---------------- changes made by others ---------------- */
 
 	/**
 	 * True when someone else wrote the file since we last read or wrote it. A changed
 	 * timestamp alone is not enough (sync tools touch files, file systems round times):
-	 * the bytes must differ from the ones we know.
+	 * the content must differ from the one we know.
 	 */
-	private async externallyChanged(file: TFile): Promise<boolean> {
-		if (!this.changedOnDisk(file)) return false;
-		if (this.knownBytes) {
-			const data = await this.app.vault.readBinary(file);
-			if (sameBytes(data, this.knownBytes)) {
-				this.knownMtime = file.stat.mtime;
-				return false;
-			}
-		}
-		return true;
+	private async externallyChanged(disk: DiskState): Promise<boolean> {
+		const mtime = disk.file.stat.mtime;
+		if (Math.abs(mtime - disk.mtime) <= 2) return false;
+		if ((await fingerprint(await this.app.vault.readBinary(disk.file))) !== (await disk.print)) return true;
+		disk.mtime = mtime;
+		return false;
 	}
 
 	/** Called when the file changed on disk (sync, another pane, XMind...). */
 	async reloadFromDisk(): Promise<void> {
-		const file = this.file;
-		if (!file || this.saving || this.conflictOpen) return;
+		if (this.conflictOpen) return;
+		if (this.saving) {
+			// most likely our own write; looked at again when it is done
+			this.lookAgain = true;
+			return;
+		}
 		if (this.errorEl) {
 			// it could not be read before, e.g. because sync had only written part of it
-			if (this.changedOnDisk(file)) await this.onLoadFile(file);
+			const { unreadable } = this;
+			if (unreadable && unreadable.file === this.file && unreadable.mtime !== unreadable.file.stat.mtime) await this.onLoadFile(unreadable.file);
 			return;
 		}
-		if (!this.editor) return;
-		if (!(await this.externallyChanged(file))) return; // our own write
+		const disk = this.disk;
+		if (!this.editor || !disk) return;
+		try {
+			if (!(await this.externallyChanged(disk)) || disk !== this.disk) return;
+		} catch (e) {
+			// it cannot be read right now; saving checks again
+			console.warn("XMind Studio: could not check the file for changes", e);
+			return;
+		}
 		// text that is still being typed counts as an unsaved edit
 		this.editor.commitPending();
-		if (this.dirty) {
-			if ((await this.resolveConflict(file)) === "mine") await this.save(file, false, true);
-			return;
-		}
-		await this.loadExternal(file);
+		if (!this.dirty) await this.loadExternal(disk);
+		else if (!this.conflictOpen && (await this.resolveConflict(disk)) === "mine") await this.save({ overwrite: true });
 	}
 
-	private async loadExternal(file: TFile): Promise<void> {
+	/** Shows the version on disk. Undo brings back the one shown before. */
+	private async loadExternal(disk: DiskState): Promise<void> {
 		try {
-			const data = await this.app.vault.readBinary(file);
+			const { mtime } = disk.file.stat;
+			const data = await this.app.vault.readBinary(disk.file);
+			if (disk !== this.disk || !this.editor) return;
 			const wb = readWorkbook(data);
-			this.knownMtime = file.stat.mtime;
-			this.knownBytes = data;
-			this.legacyOriginal = wb.legacy ? data : null;
-			this.dirty = false;
-			this.editor?.loadWorkbook(wb, true);
+			this.accept(disk.file, mtime, wb, data);
+			this.editor.loadWorkbook(wb, true);
+			this.savedSheets = this.editor.snapshot().sheets;
 		} catch (e) {
-			console.error("XMind Studio: reload failed", e);
+			console.error("XMind Studio: the changed file could not be read", e);
+			new Notice(t().loadFailed);
 		}
 	}
 
@@ -248,135 +295,192 @@ export class XMindView extends FileView implements HoverParent {
 	 * Both this editor and someone else changed the file: let the user decide.
 	 * Returns "mine" when the caller should overwrite the file with the editor's version.
 	 */
-	private async resolveConflict(file: TFile): Promise<"mine" | "done"> {
+	private async resolveConflict(disk: DiskState): Promise<"mine" | "done"> {
 		const ed = this.editor;
 		if (!ed) return "done";
 		this.conflictOpen = true;
-		if (this.saveTimer !== null) {
-			window.clearTimeout(this.saveTimer);
-			this.saveTimer = null;
-		}
+		this.clearTimer();
 		let choice: "mine" | "theirs" | "copy";
 		try {
-			choice = await chooseConflict(this.app, file.name);
+			choice = await chooseConflict(this.app, disk.file.name);
 		} finally {
 			this.conflictOpen = false;
 		}
-		if (choice === "mine") {
-			this.knownMtime = file.stat.mtime;
-			this.dirty = true;
-			return "mine";
-		}
+		if (choice === "mine") return "mine";
 		if (choice === "copy") {
 			try {
-				const copyPath = await this.plugin.writeCopy(file, writeWorkbook(ed.wb, { pluginVersion: this.plugin.manifest.version }), t().conflictCopySuffix);
-				new Notice(`${t().conflictCopySaved} ${copyPath}`);
+				const path = await this.plugin.writeCopy(disk.file, writeWorkbook(ed.wb, { pluginVersion: this.plugin.manifest.version }), t().conflictCopySuffix);
+				new Notice(`${t().conflictCopySaved} ${path}`);
 			} catch (e) {
 				console.error("XMind Studio: could not save the copy", e);
 				new Notice(t().saveFailed);
 				return "done"; // keep the edits in the editor
 			}
 		}
-		await this.loadExternal(file);
+		await this.loadExternal(disk);
 		return "done";
 	}
 
-	requestSave(): void {
+	/* ---------------- saving ---------------- */
+
+	private clearTimer(): void {
+		if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
+		this.saveTimer = null;
+	}
+
+	requestSave(delay?: number): void {
 		this.dirty = true;
 		if (this.conflictOpen) return;
-		if (this.saveTimer !== null) window.clearTimeout(this.saveTimer);
+		this.clearTimer();
+		// a map full of photos takes a moment to write: then it is written less often
+		const wait = delay ?? Math.max(this.plugin.settings.autosaveDelay, Math.min(10_000, this.saveCost * 8));
 		this.saveTimer = window.setTimeout(() => {
 			this.saveTimer = null;
 			void this.save();
-		}, this.plugin.settings.autosaveDelay);
+		}, wait);
 	}
 
-	/** Saves right away, e.g. because the app is about to quit or was sent to the background. */
-	async saveNow(): Promise<void> {
+	/** Saves right away: the app is about to quit or was sent to the background, where it may end any time. */
+	async saveNow(quitting = false): Promise<void> {
 		// a topic's text is in the map while it is typed; only its "unsaved" mark is missing
 		if (this.editor?.hasPendingText()) this.dirty = true;
 		this.editor?.outline.commitPending();
-		await this.flush();
+		this.editor?.panel.commitNote();
+		await this.flush(quitting, false);
 	}
 
-	private async flush(file?: TFile, final = false): Promise<void> {
+	private async flush(final = false, preview = final): Promise<void> {
 		// closing the tab with the keyboard does not take the focus out of a text field first
 		if (final) this.editor?.commitPending();
-		if (this.saveTimer !== null) {
-			window.clearTimeout(this.saveTimer);
-			this.saveTimer = null;
-		}
+		// a write that is under way may still fail, and stops when the map is closed under it
+		while (this.saving && !this.conflictOpen) await this.saving;
+		this.clearTimer();
 		// on close, write once more if the stored preview is out of date
-		if (this.dirty || (final && this.thumbStale)) await this.save(file, final);
+		if (!this.dirty && !(preview && this.previewStale)) return;
+		await this.save({ final, preview });
+		// the file may only be locked for a moment (sync, a virus scanner)
+		for (const pause of final ? [300, 1200] : []) {
+			if (!this.dirty || !this.failures) break;
+			await sleep(pause);
+			await this.save({ final, preview });
+		}
+		// the question which version to keep may still be open, too
+		if (final && this.dirty && (this.failures || this.conflictOpen)) await this.rescue();
 	}
 
-	/**
-	 * Writes the workbook. The preview image is costly for big maps, so it is
-	 * refreshed at most once a minute while editing and always when the file is closed.
-	 */
-	async save(file?: TFile | null, forceThumb = false, overwrite = false): Promise<void> {
-		// one write at a time: a save requested while another runs waits for it
-		while (this.savePromise) await this.savePromise;
-		const run = this.writeNow(file, forceThumb, overwrite);
-		this.savePromise = run;
+	/** Last resort when the map closes and its file cannot be written now: the edits go into a new file. */
+	private async rescue(): Promise<void> {
+		const { editor, disk } = this;
+		this.clearTimer();
+		if (!editor || !disk) return;
+		try {
+			const path = await this.plugin.writeCopy(disk.file, writeWorkbook(editor.wb, { pluginVersion: this.plugin.manifest.version }), t().recoveredSuffix);
+			this.dirty = false;
+			new Notice(`${t().recoveredSaved} ${path}`, 0);
+		} catch (e) {
+			console.error("XMind Studio: the edits could not be saved anywhere", e);
+			new Notice(t().saveFailed, 0);
+		}
+	}
+
+	/** Writes the workbook if it differs from the file. One write at a time: later calls wait for the running one. */
+	async save(opts: SaveOptions = {}): Promise<void> {
+		while (this.saving && !this.conflictOpen) await this.saving;
+		if (this.conflictOpen) return;
+		const run = this.writeNow(opts);
+		this.saving = run;
 		try {
 			await run;
 		} finally {
-			if (this.savePromise === run) this.savePromise = null;
+			this.saving = null;
+		}
+		if (this.lookAgain) {
+			this.lookAgain = false;
+			void this.reloadFromDisk();
 		}
 	}
 
-	private async writeNow(file: TFile | null | undefined, forceThumb: boolean, overwrite: boolean): Promise<void> {
-		const target = file ?? this.file;
-		const ed = this.editor;
-		if (!target || !ed || !ed.wb || this.conflictOpen) return;
-		if (this.app.vault.getAbstractFileByPath(target.path) !== target) {
+	private async writeNow(opts: SaveOptions): Promise<void> {
+		const { editor: ed, disk } = this;
+		if (!disk || !ed?.wb) return;
+		const { file } = disk;
+		if (this.app.vault.getAbstractFileByPath(file.path) !== file) {
 			// the file was deleted: writing now would bring it back
 			this.dirty = false;
 			return;
 		}
-		if (!overwrite && (await this.externallyChanged(target))) {
-			// "keep mine" continues below and overwrites the file
-			if ((await this.resolveConflict(target)) !== "mine") return;
-		}
-		this.dirty = false;
-		this.saving = true;
-		const known = { mtime: this.knownMtime, bytes: this.knownBytes };
 		try {
-			if (ed.wb.legacy && this.legacyOriginal && this.plugin.settings.backupLegacy) {
-				const backup = await this.plugin.writeCopy(target, this.legacyOriginal, t().legacyBackupSuffix);
-				new Notice(`${t().legacyBackupSaved} ${backup}`);
-				this.legacyOriginal = null;
+			// undone, or cancelled while it was being typed: the file is right as it is
+			const edited = !!opts.overwrite || ed.wb.legacy || !sameList(ed.snapshot().sheets, this.savedSheets);
+			if (!edited && !(opts.preview && this.previewStale)) {
+				this.dirty = false;
+				return;
 			}
-			if (this.plugin.settings.writeThumbnail) {
-				const due = forceThumb || Date.now() - this.lastThumbAt > 60000 || !ed.wb.files.has(THUMB);
-				if (due) {
-					const thumb = await ed.thumbnail();
-					if (thumb) ed.wb.files.set(THUMB, thumb);
-					this.lastThumbAt = Date.now();
-					this.thumbStale = false;
-				} else this.thumbStale = true;
+			await this.updatePreview(ed, !!opts.preview);
+			// as late as possible, so a version that arrived in the meantime is noticed
+			if (!opts.overwrite && (await this.externallyChanged(disk))) {
+				if (!edited || (await this.resolveConflict(disk)) !== "mine") return;
 			}
-			const data = writeWorkbook(ed.wb, { pluginVersion: this.plugin.manifest.version, activeSheetId: ed.sheet.id });
-			// write with an explicit mtime so our own change can be recognised in the "modify" event
+			await this.keepOriginal(file, ed.wb);
+			if (this.disk !== disk) return;
+			// from here to the write nothing can change the map
+			this.dirty = false;
+			const started = performance.now();
+			const sheets = ed.snapshot().sheets;
+			const data = writeWorkbook(ed.wb, { pluginVersion: this.plugin.manifest.version, activeSheetId: ed.sheet.id, sheetsJson: sheets });
+			// write with an explicit time so our own change can be recognised in the "modify" event
 			const mtime = Date.now();
-			this.knownMtime = mtime;
-			this.knownBytes = data;
-			await this.app.vault.modifyBinary(target, data, { mtime });
-			this.knownMtime = target.stat.mtime;
+			await this.app.vault.modifyBinary(file, data, { mtime });
+			disk.mtime = mtime;
+			disk.print = fingerprint(data);
+			// another time than ours: rounded by the file system, or someone else wrote right after us
+			if (Math.abs(file.stat.mtime - mtime) > 2) this.lookAgain = true;
+			this.savedSheets = sheets;
 			ed.wb.legacy = false;
+			if (this.failures) new Notice(fmtT(t().saveWorks, { file: file.name }));
+			this.failures = 0;
+			this.saveCost = performance.now() - started;
 		} catch (e) {
-			console.error("XMind Studio: save failed", e);
-			new Notice(t().saveFailed);
-			this.dirty = true;
-			this.knownMtime = known.mtime;
-			this.knownBytes = known.bytes;
-		} finally {
-			this.saving = false;
+			this.saveFailed(file, e, !!opts.final);
 		}
 	}
 
-	onPaneMenu(menu: Menu, source: string): void {
+	private saveFailed(file: TFile, e: unknown, final: boolean): void {
+		console.error("XMind Studio: save failed", e);
+		this.dirty = true;
+		if (!this.failures++) new Notice(fmtT(t().saveRetry, { file: file.name }), 8000);
+		// 2 s, 4 s, 8 s … up to a minute
+		if (!final) this.requestSave(Math.min(60_000, 1000 * 2 ** this.failures));
+	}
+
+	/** Before the first save of a converted or repaired file: a copy of what it was. */
+	private async keepOriginal(file: TFile, wb: XWorkbook): Promise<void> {
+		const { original } = this;
+		if (!original) return;
+		if (!wb.legacy || this.plugin.settings.backupLegacy) {
+			const path = await this.plugin.writeCopy(file, original.data, original.suffix);
+			new Notice(`${original.notice} ${path}`);
+		}
+		this.original = null;
+	}
+
+	/**
+	 * The preview image is costly for big maps, so it is refreshed at most once a minute while
+	 * editing and always when the file is closed.
+	 */
+	private async updatePreview(ed: MindMapEditor, always: boolean): Promise<void> {
+		if (!this.plugin.settings.writeThumbnail) return;
+		if (!always && Date.now() - this.lastPreviewAt < 60_000 && ed.wb.files.has(PREVIEW)) {
+			this.previewStale = true;
+			return;
+		}
+		const png = await ed.thumbnail();
+		if (png) ed.wb.files.set(PREVIEW, png);
+		this.lastPreviewAt = Date.now();
+		this.previewStale = false;
+	}
+
+	override onPaneMenu(menu: Menu, source: string): void {
 		super.onPaneMenu(menu, source);
 		const ed = this.editor;
 		if (!ed) return;
@@ -386,10 +490,10 @@ export class XMindView extends FileView implements HoverParent {
 	}
 }
 
-function sameBytes(a: ArrayBuffer, b: ArrayBuffer): boolean {
-	if (a.byteLength !== b.byteLength) return false;
-	const x = new Uint8Array(a);
-	const y = new Uint8Array(b);
-	for (let i = 0; i < x.length; i++) if (x[i] !== y[i]) return false;
-	return true;
+function sameList(a: readonly string[], b: readonly string[] | null): boolean {
+	return !!b && a.length === b.length && a.every((x, i) => x === b[i]);
+}
+
+function sleep(ms: number): Promise<void> {
+	return new Promise((done) => window.setTimeout(done, ms));
 }

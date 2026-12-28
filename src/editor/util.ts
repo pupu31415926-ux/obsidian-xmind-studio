@@ -1,4 +1,5 @@
 import { Menu, setIcon } from "obsidian";
+import { parseColor } from "../render/themes";
 
 export const EASE = "cubic-bezier(0.22, 0.8, 0.24, 1)";
 export const SUPPORTS_D = typeof CSS !== "undefined" && typeof CSS.supports === "function" && CSS.supports("d", 'path("M0 0")');
@@ -6,20 +7,14 @@ export const DOUBLE_MS = 420;
 export const MIN_ZOOM = 0.1;
 export const MAX_ZOOM = 4;
 
-
 export function isInput(target: EventTarget | null): boolean {
 	const el = asElement(target) as HTMLElement | null;
 	return !!el && (el.tagName === "TEXTAREA" || el.tagName === "INPUT" || el.tagName === "SELECT" || el.isContentEditable);
 }
 
 export function isDarkColor(c: string): boolean {
-	const m = /^#([0-9a-f]{6})$/i.exec(c);
-	if (!m) return false;
-	const v = parseInt(m[1], 16);
-	const r = (v >> 16) & 255;
-	const g = (v >> 8) & 255;
-	const b = v & 255;
-	return r * 0.299 + g * 0.587 + b * 0.114 < 110;
+	const p = parseColor(c);
+	return !!p && p[0] * 0.299 + p[1] * 0.587 + p[2] * 0.114 < 110;
 }
 
 export function setIconFallback(el: HTMLElement, icons: string[], label: string): void {
@@ -48,7 +43,6 @@ export async function imageSize(bytes: Uint8Array, mime: string): Promise<{ w: n
 	}
 }
 
-
 export function commands(d: string): string {
 	return d.replace(/[^A-Za-z]/g, "");
 }
@@ -65,10 +59,10 @@ export function showMenu(m: Menu, at: MouseEvent | { x: number; y: number }, doc
 
 export function collapsePath(d: string): string {
 	const re = /-?\d*\.?\d+(?:e[-+]?\d+)?/gi;
-	const nums = d.match(re);
-	if (!nums || nums.length < 2) return d;
+	const [x, y] = d.match(re) ?? [];
+	if (x === undefined || y === undefined) return d;
 	let i = 0;
-	return d.replace(re, () => (i++ % 2 === 0 ? nums[0] : nums[1]));
+	return d.replace(re, () => (i++ % 2 === 0 ? x : y));
 }
 
 export function mod(a: number, n: number): number {

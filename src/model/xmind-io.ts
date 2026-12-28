@@ -1,19 +1,20 @@
 import { unzipSync, zipSync, strFromU8, strToU8, type Zippable } from "fflate";
-import type { XSheet, XTopic, XWorkbook, XBoundary, XSummary, XRelationship } from "./types";
+import type { StyleProps, XBoundary, XRelationship, XSheet, XStyle, XSummary, XTopic, XWorkbook } from "./types";
+import { normalizeSheets } from "./normalize";
 import { newId, newTopic } from "./tree";
-import type { StyleProps, XMarker, XStyle } from "./types";
 import { buildXMindTheme, DEFAULT_THEME_ID, parseColor } from "../render/themes";
 
 const ZEN_CONTENT = "content.json";
+/** 1.5 GB: far more than any map with pictures, and less than would bring the app down. */
+const MAX_UNPACKED = 1.5e9;
 const LEGACY_FILES = ["content.xml", "styles.xml", "meta.xml", "META-INF/manifest.xml", "comments.xml"];
 
+export function newWorkbook(sheets: XSheet[]): XWorkbook {
+	return { sheets, files: new Map(), metadata: {}, legacy: false, dropped: 0 };
+}
+
 export function createWorkbook(title = "Central topic", sheetTitle = "Sheet 1"): XWorkbook {
-	return {
-		sheets: [createSheet(title, sheetTitle)],
-		files: new Map(),
-		metadata: {},
-		legacy: false,
-	};
+	return newWorkbook([createSheet(title, sheetTitle)]);
 }
 
 export function createSheet(title = "Central topic", sheetTitle = "Sheet 1", themeId = DEFAULT_THEME_ID): XSheet {
@@ -31,100 +32,91 @@ export function createSheet(title = "Central topic", sheetTitle = "Sheet 1", the
 	};
 }
 
-export function readWorkbook(data: ArrayBuffer): XWorkbook {
+/** Why a file cannot be shown. The message is technical; the interface has its own words for each reason. */
+export class MapFileError extends Error {
+	constructor(readonly reason: "damaged" | "password" | "empty", message: string) {
+		super(message);
+		this.name = "MapFileError";
+	}
+}
+
+export interface ReadOptions {
+	/** Only what is needed to show the map: leaves out previews, revisions and other parts that would just fill the memory. */
+	displayOnly?: boolean;
+}
+
+export function readWorkbook(data: ArrayBuffer, opts: ReadOptions = {}): XWorkbook {
 	if (data.byteLength === 0) return createWorkbook();
 	let entries: Record<string, Uint8Array>;
+	let unpacked = 0;
 	try {
-		entries = unzipSync(new Uint8Array(data));
+		entries = unzipSync(new Uint8Array(data), {
+			filter: (f) => {
+				if (opts.displayOnly && /^(Thumbnails|Revisions)\//i.test(f.name)) return false;
+				// a small archive can be made to fill the whole memory
+				unpacked += f.originalSize;
+				if (unpacked > MAX_UNPACKED) throw new Error("The unpacked content is too large");
+				return true;
+			},
+		});
 	} catch (e) {
-		throw new Error("Not a valid .xmind archive: " + (e as Error).message);
+		throw new MapFileError("damaged", "Not a valid .xmind archive: " + errorText(e));
 	}
-	const files = new Map<string, Uint8Array>();
-	for (const [k, v] of Object.entries(entries)) {
-		if (k.endsWith("/")) continue;
-		files.set(k, v);
-	}
-	let metadata: Record<string, unknown> = {};
-	const meta = files.get("metadata.json");
-	if (meta) {
-		try {
-			metadata = JSON.parse(strFromU8(meta)) as Record<string, unknown>;
-		} catch {
-			metadata = {};
-		}
-	}
+	const files = new Map(Object.entries(entries).filter(([path]) => !path.endsWith("/")));
+	if (isEncrypted(files)) throw new MapFileError("password", "The content is encrypted");
+	const metadata = readMetadata(files.get("metadata.json"));
 	const zen = files.get(ZEN_CONTENT);
-	if (zen) {
-		const parsed = JSON.parse(strFromU8(zen)) as unknown;
-		const sheets = (Array.isArray(parsed) ? parsed : []).filter((s): s is XSheet => !!s && typeof s === "object");
-		if (sheets.length === 0) throw new Error("content.json has no sheets");
-		for (const s of sheets) normalizeSheet(s);
-		files.delete(ZEN_CONTENT);
-		files.delete("metadata.json");
-		files.delete("manifest.json");
-		files.delete("content.xml");
-		return { sheets, files, metadata, legacy: false };
-	}
 	const xml = files.get("content.xml");
-	if (xml) {
+	let sheets: XSheet[];
+	if (zen) sheets = parseContent(strFromU8(zen));
+	else if (xml) {
 		const styles = files.get("styles.xml");
-		const sheets = parseLegacyXml(strFromU8(xml), styles ? strFromU8(styles) : undefined);
-		for (const f of LEGACY_FILES) files.delete(f);
-		files.delete("manifest.json");
-		files.delete("metadata.json");
-		return { sheets, files, metadata, legacy: true };
+		sheets = parseLegacyXml(strFromU8(xml), styles ? strFromU8(styles) : undefined);
+	} else throw new MapFileError("damaged", "The archive contains neither content.json nor content.xml");
+	// these are written anew; everything else is carried over as it is
+	for (const path of [ZEN_CONTENT, "metadata.json", "manifest.json", ...(zen ? ["content.xml"] : LEGACY_FILES)]) files.delete(path);
+	return { sheets, files, metadata, legacy: !zen, dropped: normalizeSheets(sheets) };
+}
+
+function parseContent(json: string): XSheet[] {
+	let parsed: unknown;
+	try {
+		parsed = JSON.parse(json);
+	} catch (e) {
+		throw new MapFileError("damaged", "content.json: " + errorText(e));
 	}
-	throw new Error("The archive contains neither content.json nor content.xml");
+	// some converters write the only sheet without the list around it
+	const list = Array.isArray(parsed) ? (parsed as unknown[]) : [parsed];
+	const sheets = list.filter((s): s is XSheet => !!s && typeof s === "object" && !Array.isArray(s) && (Array.isArray(parsed) || "rootTopic" in s));
+	if (!sheets.length) throw new MapFileError("empty", "content.json has no sheets");
+	return sheets;
 }
 
-/**
- * Files written by scripts and converters are often a little off (numbers as titles, null lists,
- * repeated ids). Bring the parts the editor relies on into shape; everything else is kept as is.
- */
-function normalizeSheet(s: XSheet): void {
-	if (!s.id) s.id = newId();
-	if (!s.class) s.class = "sheet";
-	if (typeof s.title !== "string") s.title = "Sheet";
-	if (!s.rootTopic || typeof s.rootTopic !== "object") s.rootTopic = newTopic("Central topic");
-	const seen = new Set<string>();
-	const fix = (t: XTopic) => {
-		const raw = t as unknown as Record<string, unknown>;
-		if (typeof raw.id === "number") t.id = String(raw.id);
-		// two topics with one id would be drawn and edited as if they were the same topic
-		if (typeof t.id !== "string" || !t.id || seen.has(t.id)) t.id = newId();
-		seen.add(t.id);
-		if (!t.class) t.class = "topic";
-		if (raw.title !== undefined && typeof raw.title !== "string") t.title = asText(raw.title);
-		if (typeof raw.labels === "string") t.labels = [raw.labels];
-		else if (raw.labels !== undefined && !Array.isArray(raw.labels)) delete t.labels;
-		else if (t.labels?.some((l) => typeof l !== "string")) t.labels = t.labels.map(asText).filter(Boolean);
-		if (raw.markers !== undefined) {
-			const list = Array.isArray(raw.markers) ? (raw.markers as (XMarker | null)[]) : [];
-			if (!list.length || list.some((m) => typeof m?.markerId !== "string")) {
-				const good = list.filter((m): m is XMarker => typeof m?.markerId === "string");
-				if (good.length) t.markers = good;
-				else delete t.markers;
-			}
-		}
-		if (typeof raw.notes === "string") t.notes = { plain: { content: raw.notes } };
-		else if (raw.notes !== undefined && (raw.notes === null || typeof raw.notes !== "object")) delete t.notes;
-		if (raw.href !== undefined && typeof raw.href !== "string") delete t.href;
-		if (t.children) {
-			for (const [kind, arr] of Object.entries(t.children)) {
-				if (!Array.isArray(arr)) {
-					delete t.children[kind];
-					continue;
-				}
-				if (arr.some((c) => !c || typeof c !== "object")) t.children[kind] = arr.filter((c) => !!c && typeof c === "object");
-				t.children[kind]?.forEach(fix);
-			}
-		}
-	};
-	fix(s.rootTopic);
+function readMetadata(bytes: Uint8Array | undefined): Record<string, unknown> {
+	try {
+		const m = bytes ? (JSON.parse(strFromU8(bytes)) as unknown) : null;
+		return m && typeof m === "object" && !Array.isArray(m) ? (m as Record<string, unknown>) : {};
+	} catch {
+		return {};
+	}
 }
 
-function asText(v: unknown): string {
-	return typeof v === "string" ? v : typeof v === "number" || typeof v === "boolean" ? String(v) : "";
+/** XMind encrypts the entries of password-protected files and notes that in the manifest. */
+function isEncrypted(files: Map<string, Uint8Array>): boolean {
+	const legacy = files.get("META-INF/manifest.xml");
+	if (legacy && !files.has(ZEN_CONTENT) && strFromU8(legacy).includes("encryption-data")) return true;
+	const manifest = files.get("manifest.json");
+	if (!manifest) return false;
+	try {
+		const m = JSON.parse(strFromU8(manifest)) as { "file-entries"?: Record<string, { "encryption-data"?: unknown } | null> } | null;
+		return !!m?.["file-entries"]?.[ZEN_CONTENT]?.["encryption-data"];
+	} catch {
+		return false;
+	}
+}
+
+export function errorText(e: unknown): string {
+	return e instanceof Error ? e.message : String(e);
 }
 
 /**
@@ -151,16 +143,21 @@ export function unusedResources(wb: XWorkbook, content = JSON.stringify(wb.sheet
 }
 
 export interface WriteOptions {
-	thumbnail?: Uint8Array | null;
 	pluginVersion?: string;
 	/** Sheet being viewed; recorded when the file already remembers one, like XMind does. */
 	activeSheetId?: string;
+	/** The sheets as JSON, one string each, when the caller has them already. */
+	sheetsJson?: readonly string[];
 }
 
+/**
+ * The workbook as the bytes of an .xmind file. The archive is opened again and compared before it is
+ * returned: whatever goes wrong while packing must not replace a good file on disk.
+ */
 export function writeWorkbook(wb: XWorkbook, opts: WriteOptions = {}): ArrayBuffer {
-	const out: Zippable = {};
-	const content = JSON.stringify(wb.sheets);
-	out[ZEN_CONTENT] = strToU8(content);
+	const content = `[${(opts.sheetsJson ?? wb.sheets.map((s) => JSON.stringify(s))).join(",")}]`;
+	const contentBytes = strToU8(content);
+	const out: Zippable = { [ZEN_CONTENT]: contentBytes };
 
 	const metadata: Record<string, unknown> = { ...wb.metadata };
 	if (!metadata.dataStructureVersion) metadata.dataStructureVersion = "2";
@@ -169,28 +166,40 @@ export function writeWorkbook(wb: XWorkbook, opts: WriteOptions = {}): ArrayBuff
 	if (typeof metadata.activeSheetId === "string") {
 		const known = (id: unknown) => wb.sheets.some((s) => s.id === id);
 		if (known(opts.activeSheetId)) metadata.activeSheetId = opts.activeSheetId;
-		else if (!known(metadata.activeSheetId)) metadata.activeSheetId = wb.sheets[0].id;
+		else if (!known(metadata.activeSheetId)) metadata.activeSheetId = wb.sheets[0]?.id;
 	}
 	out["metadata.json"] = strToU8(JSON.stringify(metadata));
 
 	const unused = unusedResources(wb, content);
 	for (const [path, bytes] of wb.files) {
 		if (unused.has(path)) continue;
-		if (path === "Thumbnails/thumbnail.png" && opts.thumbnail !== undefined) continue;
+		// pictures are compressed already
 		out[path] = /\.(png|jpe?g|gif|webp)$/i.test(path) ? [bytes, { level: 0 }] : bytes;
 	}
-	if (opts.thumbnail) out["Thumbnails/thumbnail.png"] = [opts.thumbnail, { level: 0 }];
 
 	// XMind writes a stub content.xml so XMind 8 shows a warning instead of a blank map.
 	out["content.xml"] = strToU8(LEGACY_STUB);
 
 	const entries: Record<string, Record<string, never>> = {};
-	for (const k of Object.keys(out)) entries[k] = {};
-	entries["manifest.json"] = {};
+	for (const k of [...Object.keys(out), "manifest.json"]) entries[k] = {};
 	out["manifest.json"] = strToU8(JSON.stringify({ "file-entries": entries }));
 
 	const zipped = zipSync(out, { level: 6 });
-	return zipped.slice().buffer;
+	const check = unzipSync(zipped, { filter: (f) => f.name === ZEN_CONTENT })[ZEN_CONTENT];
+	if (!check || !equalBytes(check, contentBytes)) throw new Error("The packed file does not match the map");
+	return toArrayBuffer(zipped);
+}
+
+export function equalBytes(a: Uint8Array, b: Uint8Array): boolean {
+	if (a.length !== b.length) return false;
+	for (let i = 0; i < a.length; i++) if (a[i] !== b[i]) return false;
+	return true;
+}
+
+/** The bytes as a buffer of exactly their size, copied only when they are part of a larger one. */
+export function toArrayBuffer(u: Uint8Array): ArrayBuffer {
+	const b = u.buffer;
+	return b instanceof ArrayBuffer && b.byteLength === u.byteLength ? b : u.slice().buffer;
 }
 
 const LEGACY_STUB =
@@ -262,7 +271,7 @@ export function parseLegacyXml(xml: string, stylesXml?: string): XSheet[] {
 	const styles = parseLegacyStyles(stylesXml);
 	const doc = new DOMParser().parseFromString(xml, "application/xml");
 	const rootEl = doc.documentElement;
-	if (!rootEl || rootEl.localName !== "xmap-content") throw new Error("Unrecognised content.xml");
+	if (rootEl?.localName !== "xmap-content") throw new MapFileError("damaged", "Unrecognised content.xml");
 	const sheets: XSheet[] = [];
 	for (const sh of kids(rootEl, "sheet")) {
 		const topicEl = kid(sh, "topic");
@@ -297,7 +306,7 @@ export function parseLegacyXml(xml: string, stylesXml?: string): XSheet[] {
 		if (background && parseColor(background) && sheet.theme?.map?.properties) sheet.theme.map.properties["svg:fill"] = background;
 		sheets.push(sheet);
 	}
-	if (!sheets.length) throw new Error("No sheets in content.xml");
+	if (!sheets.length) throw new MapFileError("empty", "No sheets in content.xml");
 	return sheets;
 }
 

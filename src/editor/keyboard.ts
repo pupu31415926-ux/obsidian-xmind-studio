@@ -161,7 +161,8 @@ export function navigate(ed: MindMapEditor, id: string, dir: "up" | "down" | "le
 	if (!cur) return null;
 	// structural shortcuts
 	if ((dir === "right" && cur.dir === "right") || (dir === "left" && cur.dir === "left") || (dir === "down" && cur.struct === "org" && cur.vsign > 0)) {
-		if (cur.children.length && cur.kind !== "root" && cur.struct !== "tree") return cur.children[Math.floor((cur.children.length - 1) / 2)].id;
+		const middle = cur.children[Math.floor((cur.children.length - 1) / 2)];
+		if (middle && cur.kind !== "root" && cur.struct !== "tree") return middle.id;
 	}
 	const cx = cur.x + cur.w / 2;
 	const cy = cur.y + cur.h / 2;

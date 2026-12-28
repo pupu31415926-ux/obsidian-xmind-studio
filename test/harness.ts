@@ -67,6 +67,7 @@ function T(title: string, extra: any = {}, kids: any[] = []): any {
 import { buildXMindTheme } from "../src/render/themes";
 (window as any).io.theme = (s: any, id: string) => (s.theme = buildXMindTheme(id));
 import { zipSync, strToU8 } from "fflate";
+(window as any).io.zip = (f: Record<string, any>) => zipSync(Object.fromEntries(Object.entries(f).map(([k, v]) => [k, typeof v === "string" ? strToU8(v) : v]))).slice().buffer;
 (window as any).io.fromLegacy = (xml: string) => readWorkbook(zipSync({ "content.xml": strToU8(xml) }).buffer as ArrayBuffer);
 (window as any).io.fromJson = (j: unknown) => readWorkbook(zipSync({ "content.json": strToU8(JSON.stringify(j)), "metadata.json": strToU8("{}") }).buffer as ArrayBuffer);
 
@@ -112,7 +113,7 @@ import { DEFAULT_SETTINGS } from "../src/settings";
 	const plugin: any = {
 		settings: { ...DEFAULT_SETTINGS, autosaveDelay: 30, ...settings },
 		manifest: { version: "test" },
-		saveSettings: async () => {},
+		changeSettings: (c: any) => Object.assign(plugin.settings, c),
 		writeCopy: async (_src: any, data: ArrayBuffer, suffix: string) => {
 			fs.copies.push(suffix);
 			fs["copy:" + suffix] = data;
@@ -136,13 +137,16 @@ import { DEFAULT_SETTINGS } from "../src/settings";
 (window as any).io.fromLegacyParts = (xml: string, styles: string) => readWorkbook(zipSync({ "content.xml": strToU8(xml), "styles.xml": strToU8(styles) }).slice().buffer as ArrayBuffer);
 
 import * as ops from "../src/editor/ops";
-import * as layoutMod from "../src/render/layout";
+import * as layout from "../src/render/layout";
+import * as measureMod from "../src/render/measure";
 import * as exportMod from "../src/editor/export";
 import * as rendererMod from "../src/render/renderer";
 import * as guidesMod from "../src/editor/guides";
 import * as fontsMod from "../src/render/fonts";
 import * as themesMod from "../src/render/themes";
-Object.assign(window as any, { ops, layoutMod, exportMod, rendererMod, guidesMod, fontsMod, themesMod });
+import * as settingsMod from "../src/settings";
+const layoutMod = { ...layout, ...measureMod };
+Object.assign(window as any, { ops, layoutMod, exportMod, rendererMod, guidesMod, fontsMod, themesMod, settingsMod });
 
 /** A second editor with its own host element, e.g. for copying between maps or inside another document. */
 (window as any).mountEditor = (doc: Document = document, overrides: any = {}) => {
@@ -160,12 +164,13 @@ import { TFile, TFolder } from "obsidian";
 /** The real plugin class on an in-memory vault: { "path": text or bytes }. */
 (window as any).mountPlugin = async (content: Record<string, any> = {}, app: any = {}) => {
 	const files = new Map<string, any>();
-	const root = new (TFolder as any)({ path: "/" });
+	const root = new (TFolder as any)({ path: "/", name: "", children: [] });
 	const add = (path: string, data: any) => {
 		const name = path.split("/").pop() as string;
 		const dot = name.lastIndexOf(".");
 		const f = new (TFile as any)({ path, name, basename: name.slice(0, dot), extension: name.slice(dot + 1), parent: root, stat: { mtime: 1 }, data });
 		files.set(path, f);
+		root.children.push(f);
 		return f;
 	};
 	for (const [p, d] of Object.entries(content)) add(p, d);
@@ -176,6 +181,7 @@ import { TFile, TFolder } from "obsidian";
 			vault: {
 				on: () => ({}), getName: () => "V", getFiles: () => [...files.values()],
 				getAbstractFileByPath: (p: string) => files.get(p) ?? null, getFileByPath: (p: string) => files.get(p) ?? null,
+				getRoot: () => root, getFolderByPath: () => null, readBinary: async (f: any) => f.data, process: async (f: any, fn: any) => (f.data = fn(f.data)),
 				create: async (p: string, d: any) => { if (files.has(p)) throw new Error("File already exists."); return add(p, d); },
 				createBinary: async (p: string, d: any) => { if (files.has(p)) throw new Error("File already exists."); return add(p, d); },
 				modify: async (f: any, d: any) => { f.data = d; }, modifyBinary: async (f: any, d: any) => { f.data = d; },
@@ -186,7 +192,7 @@ import { TFile, TFolder } from "obsidian";
 				generateMarkdownLink: (f: any, _s: string, sub = "", alias = "") => `${f.extension === "md" ? "" : "!"}[[${f.extension === "md" ? f.basename : f.name}${sub}${alias ? "|" + alias : ""}]]`,
 			},
 			workspace: {
-				on: (name: string, fn: any) => { log[name] = fn; return {}; }, getLeavesOfType: () => app.leaves ?? [], getActiveFile: () => null,
+				containerEl: document.body, on: (name: string, fn: any) => { log[name] = fn; return {}; }, getLeavesOfType: () => app.leaves ?? [], getActiveFile: () => null,
 				getLeaf: () => ({ openFile: async (f: any) => log.opened.push(f.path) }), openLinkText: (l: string) => log.links.push(l),
 			},
 			...app,
@@ -194,6 +200,7 @@ import { TFile, TFolder } from "obsidian";
 		{ version: "test" } as any,
 	);
 	(window as any).pl = { plugin, files, log };
+	plugin._loaded = true;
 	await plugin.onload();
 	return true;
 };

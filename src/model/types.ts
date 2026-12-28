@@ -143,4 +143,6 @@ export interface XWorkbook {
 	metadata: Record<string, unknown>;
 	/** True if this workbook was converted from an XMind 8 (content.xml) file. */
 	legacy: boolean;
+	/** Number of damaged values that had to be left out when the file was read. */
+	dropped: number;
 }

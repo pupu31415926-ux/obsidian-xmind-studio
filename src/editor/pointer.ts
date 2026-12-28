@@ -5,13 +5,13 @@ import { reversedOrder, sideBySide, type LNode } from "../render/layout";
 import { relGeometry, topicRadius, type Pt } from "../render/renderer";
 import { svgEl, fmt } from "../render/svg";
 import { fmtT, t } from "../i18n";
-import { insertAttached, keepSides, pruneRelationships, removeTopic, rightSide } from "./ops";
-import { DOUBLE_MS, asElement, isInput, cssEscape } from "./util";
+import { insertAttached, keepSides, removeTopic, rightSide } from "./ops";
+import { DOUBLE_MS, asElement, isInput } from "./util";
 import { alignDragged, drawGuides } from "./guides";
 import type { DropTarget, Hit } from "./types";
 import type { MindMapEditor } from "./editor";
 
-export function hit(ed: MindMapEditor, target: EventTarget | null): Hit {
+export function hit(target: EventTarget | null): Hit {
 	const el = asElement(target);
 	if (!el) return {};
 	const imgResize = el.closest("[data-img-resize]")?.getAttribute("data-img-resize");
@@ -35,7 +35,7 @@ export function hit(ed: MindMapEditor, target: EventTarget | null): Hit {
 	return {};
 }
 
-export function isChrome(ed: MindMapEditor, target: EventTarget | null): boolean {
+export function isChrome(target: EventTarget | null): boolean {
 	return !!asElement(target)?.closest(".xs-toolbar, .xs-zoombar, .xs-hint, .xs-inline-editor, .xs-search, .xs-outline");
 }
 
@@ -59,11 +59,12 @@ export function onPointerDown(ed: MindMapEditor, e: PointerEvent): void {
 	ed.stopViewAnimation();
 	ed.stopLongPress();
 	ed.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-	if (ed.pointers.size === 2) {
-		const [a, b] = [...ed.pointers.values()];
+	const [a, b] = ed.pointers.size === 2 ? [...ed.pointers.values()] : [];
+	if (a && b) {
+		// what the first finger had begun (moving a topic, changing a width) is taken back
+		ed.cancelDrag();
 		const rect = ed.canvas.getBoundingClientRect();
 		ed.drag = { kind: "pinch", d0: Math.hypot(a.x - b.x, a.y - b.y), k0: ed.view.k, cx: (a.x + b.x) / 2 - rect.left, cy: (a.y + b.y) / 2 - rect.top };
-		ed.clearDragLayer();
 		return;
 	}
 	const mode = ed.host.panMode();
@@ -218,9 +219,9 @@ export function onPointerMove(ed: MindMapEditor, e: PointerEvent): void {
 	if (ed.pointers.has(e.pointerId)) ed.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
 	const d = ed.drag;
 	if (d.kind === "pinch") {
-		const pts = [...ed.pointers.values()];
-		if (pts.length < 2) return;
-		const dist = Math.hypot(pts[0].x - pts[1].x, pts[0].y - pts[1].y);
+		const [a, b] = [...ed.pointers.values()];
+		if (!a || !b) return;
+		const dist = Math.hypot(a.x - b.x, a.y - b.y);
 		const target = Math.max(0.1, Math.min(4, (d.k0 * dist) / (d.d0 || 1)));
 		ed.zoomBy(target / ed.view.k, d.cx, d.cy);
 		return;
@@ -296,11 +297,8 @@ export function onPointerMove(ed: MindMapEditor, e: PointerEvent): void {
 		if (!rel) return;
 		const p = ed.toMap(e.clientX, e.clientY);
 		const geo = relGeometry(rel, ed.layout);
-		const a = ed.layout.nodes.get(rel.end1Id);
-		const b = ed.layout.nodes.get(rel.end2Id);
-		if (!geo || !a || !b) return;
-		const ca = { x: a.x + a.w / 2, y: a.y + a.h / 2 };
-		const cb = { x: b.x + b.w / 2, y: b.y + b.h / 2 };
+		if (!geo) return;
+		const { from: ca, to: cb } = geo;
 		const cps = {
 			"0": { x: geo.c1.x - ca.x, y: geo.c1.y - ca.y },
 			"1": { x: geo.c2.x - cb.x, y: geo.c2.y - cb.y },
@@ -325,6 +323,8 @@ export function cancelDrag(ed: MindMapEditor): boolean {
 	if ((d.kind === "resize" || d.kind === "imgResize" || d.kind === "cp") && d.moved) {
 		ed.wb.sheets = d.snap.sheets.map((s) => JSON.parse(s) as XSheet);
 		ed.relayout("fast");
+		// it may have been saved in the middle of the movement
+		ed.takenBack();
 	} else if (d.kind === "marquee" && d.moved) {
 		ed.sel = new Set(d.base);
 		ed.paintSelection();
@@ -403,21 +403,11 @@ export function draggedIds(ed: MindMapEditor): string[] {
 
 export function computeDrop(ed: MindMapEditor, e: PointerEvent): DropTarget {
 	const p = ed.toMap(e.clientX, e.clientY);
-	const idx = ed.index();
-	const dragged = ed.draggedIds();
-	const excluded = (id: string) => dragged.some((d) => d === id || idx.isAncestor(d, id));
-	let best: LNode | null = null;
-	const pad = 14;
-	for (let i = ed.layout.all.length - 1; i >= 0; i--) {
-		const n = ed.layout.all[i];
-		if (excluded(n.id)) continue;
-		if (p.x >= n.x - pad && p.x <= n.x + n.w + pad && p.y >= n.y - pad && p.y <= n.y + n.h + pad) {
-			best = n;
-			break;
-		}
-	}
+	// a topic cannot be dropped into its own branch
+	const moving = new Set(branchNodes(ed, ed.draggedIds()));
+	const best = ed.topicAt(p, 14, moving);
 	if (!best) return floatAt(ed, p, e.altKey);
-	if (best.kind === "root" || best.kind === "detached" || best.kind === "summary") return { id: best.id, mode: "child", x: p.x, y: p.y };
+	if (best.kind !== "attached") return { id: best.id, mode: "child", x: p.x, y: p.y };
 	const rel = sideBySide(best) ? (p.x - best.x) / best.w : (p.y - best.y) / best.h;
 	const mode = rel < 0.28 ? "before" : rel > 0.72 ? "after" : "child";
 	return { id: best.id, mode, x: p.x, y: p.y };
@@ -429,6 +419,7 @@ function branchNodes(ed: MindMapEditor, ids: string[]): LNode[] {
 	const add = (n: LNode) => {
 		out.push(n);
 		n.children.forEach(add);
+		n.callouts.forEach(add);
 		for (const s of n.summaries) if (s.node) add(s.node);
 	};
 	for (const id of ids) {
@@ -468,9 +459,10 @@ export function clearDragLayer(ed: MindMapEditor): void {
 export function makeDragClone(ed: MindMapEditor): SVGGElement | null {
 	const ids = ed.draggedIds();
 	if (ed.drag.kind === "topic" && ed.drag.grab) return cloneBranches(ed, ids);
-	for (const id of ids) ed.content.querySelector(`.xs-topic[data-id="${cssEscape(id)}"]`)?.addClass("is-drag-source");
-	const src = ed.content.querySelector(`.xs-topic[data-id="${cssEscape(ids[0])}"]`);
-	if (!src) return null;
+	for (const id of ids) ed.topicEl(id)?.addClass("is-drag-source");
+	const [firstId] = ids;
+	const src = firstId ? ed.topicEl(firstId) : null;
+	if (!src || !firstId) return null;
 	const clone = src.cloneNode(true) as SVGGElement;
 	clone.removeAttribute("data-id");
 	clone.removeAttribute("data-key");
@@ -478,7 +470,7 @@ export function makeDragClone(ed: MindMapEditor): SVGGElement | null {
 	clone.querySelectorAll(".xs-toggle, .xs-hover-ring").forEach((x) => x.remove());
 	clone.setAttribute("class", "xs-drag-clone");
 	if (ids.length > 1) {
-		const n = ed.layout.nodes.get(ids[0]);
+		const n = ed.layout.nodes.get(firstId);
 		if (n) {
 			const badge = svgEl("g", { transform: `translate(${fmt(n.w + 2)},-6)` }, clone);
 			svgEl("circle", { r: 10, class: "xs-drag-count-bg" }, badge);
@@ -518,7 +510,7 @@ export function drawDragFeedback(ed: MindMapEditor, e: PointerEvent, clone: SVGG
 	const p = ed.toMap(e.clientX, e.clientY);
 	const d = ed.drag;
 	const grab = d.kind === "topic" ? d.grab : null;
-	const first = ed.layout.nodes.get(grab && d.kind === "topic" ? d.id : ed.draggedIds()[0]);
+	const first = ed.layout.nodes.get((grab && d.kind === "topic" ? d.id : ed.draggedIds()[0]) ?? "");
 	if (drop.id) {
 		const n = ed.layout.nodes.get(drop.id);
 		if (n) {
@@ -585,7 +577,6 @@ export function performDrop(ed: MindMapEditor, drop: DropTarget): void {
 				}
 			});
 			keepSides(root, sides);
-			pruneRelationships(ed.sheet);
 			// a floating topic already is where it was dropped: nothing to animate
 		}, { animate: !grabbed });
 		return;
@@ -616,6 +607,5 @@ export function performDrop(ed: MindMapEditor, drop: DropTarget): void {
 			for (const x of topics) insertAttached(target.parent, at++, x);
 		}
 		keepSides(root, sides, topics.map((x) => x.id), !!sides?.has(target.topic.id));
-		pruneRelationships(ed.sheet);
 	});
 }

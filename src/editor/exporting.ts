@@ -3,7 +3,9 @@ import { layoutSheet } from "../render/layout";
 import { buildStandaloneSvg } from "../render/renderer";
 import { fmtT, t } from "../i18n";
 import { sheetToMarkdown } from "./ops";
+import { writeClipboard } from "./clipboard";
 import { safeScale, svgToPng, svgToString } from "./export";
+import { shrunkPicture } from "../render/pictures";
 import { exportOptionsModal } from "./modals";
 import type { XSheet } from "../model/types";
 import type { MindMapEditor } from "./editor";
@@ -50,7 +52,14 @@ async function exportImages(ed: MindMapEditor, format: "png" | "svg"): Promise<v
 		new Notice(t().exportFailed);
 		return;
 	}
-	const paths = await ed.host.exportFiles(files);
+	let paths: string[] | null;
+	try {
+		paths = await ed.host.exportFiles(files);
+	} catch (e) {
+		console.error("XMind Studio: export failed", e);
+		new Notice(t().exportFailed);
+		return;
+	}
 	if (!paths?.length) return;
 	new Notice(paths.length === 1 ? `${t().exported} ${paths[0]}` : `${t().exported} ${paths.length} ${t().filesWord}`);
 	if (smallest < 0.995) new Notice(fmtT(t().exportReduced, { n: Math.round(smallest * 100) }), 10000);
@@ -74,27 +83,39 @@ export async function exportSvg(ed: MindMapEditor): Promise<void> {
 }
 
 export async function exportMarkdown(ed: MindMapEditor): Promise<void> {
-	await ed.host.createNote(
-		exportName(ed, "md"),
-		sheetToMarkdown(ed.sheet, (href, title) => ed.host.vaultLink?.(href, title) ?? null),
-	);
+	const text = sheetToMarkdown(ed.sheet, (href, title) => ed.host.vaultLink?.(href, title) ?? null);
+	try {
+		await ed.host.createNote(exportName(ed, "md"), text);
+	} catch (e) {
+		console.error("XMind Studio: export failed", e);
+		new Notice(t().exportFailed);
+	}
 }
 
 export async function copyOutline(ed: MindMapEditor): Promise<void> {
-	await navigator.clipboard.writeText(sheetToMarkdown(ed.sheet));
-	new Notice(t().copied);
+	if (await writeClipboard(ed.canvas, sheetToMarkdown(ed.sheet))) new Notice(t().copied);
 }
 
 export async function thumbnail(ed: MindMapEditor): Promise<Uint8Array | null> {
 	try {
-		const layout = layoutSheet(ed.sheet, { resolveImage: ed.resolveImageData, autoMaxWidth: ed.host.autoMaxWidth });
+		// the sheet as it is now: the pictures below take a moment, and it may be edited meanwhile
+		const { sheet, wb } = ed;
+		const layout = layoutSheet(sheet, { resolveImage: (src) => src, autoMaxWidth: ed.host.autoMaxWidth });
 		const b = layout.bounds;
 		const estimate = Math.min(1, 800 / Math.max(b.x1 - b.x0, b.y1 - b.y0, 1));
-		const svg = buildStandaloneSvg(layout, ed.sheet, { collapsedBadges: true, scale: estimate });
+		for (const n of layout.all) {
+			if (!n.image) continue;
+			const { src, w, h } = n.image;
+			const bytes = src.startsWith("xap:") ? wb.files.get(src.slice(4)) : undefined;
+			// twice the pixels it will cover, so it stays crisp
+			n.image.src = bytes ? await shrunkPicture(bytes, src, Math.max(w, h) * estimate * 2) : src.startsWith("data:") ? src : "";
+		}
+		const svg = buildStandaloneSvg(layout, sheet, { collapsedBadges: true, scale: estimate });
 		const w = parseFloat(svg.getAttribute("width") ?? "1");
 		const h = parseFloat(svg.getAttribute("height") ?? "1");
 		return await svgToPng(svg, Math.min(1, 800 / Math.max(w, h)));
-	} catch {
+	} catch (e) {
+		console.warn("XMind Studio: no preview image", e);
 		return null;
 	}
 }

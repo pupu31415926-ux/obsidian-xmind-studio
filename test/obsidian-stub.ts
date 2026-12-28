@@ -47,7 +47,7 @@ export class Component {
 	private _children: Component[] = [];
 	private _loaded = false;
 	load() { if (this._loaded) return; this._loaded = true; this.onload(); this._children.forEach((c) => c.load()); }
-	unload() { this._children.forEach((c) => c.unload()); this._cleanup.forEach((f) => f()); this.onunload(); }
+	unload() { if (!this._loaded) return; this._loaded = false; while (this._children.length) this._children.pop()!.unload(); while (this._cleanup.length) this._cleanup.pop()!(); this.onunload(); }
 	onload() {}
 	onunload() {}
 	addChild<T extends Component>(c: T): T { this._children.push(c); if (this._loaded) c.load(); return c; }
@@ -102,11 +102,13 @@ export class Modal {
 export class FuzzySuggestModal<T> extends Modal { setPlaceholder() {} getItems(): T[] { return []; } onClose() {} }
 export class Setting {
 	constructor(public el: HTMLElement) {}
-	setName() { return this; } setDesc() { return this; } setHeading() { return this; }
-	addButton(fn: (b: any) => void) { const btn = this.el.createEl("button"); const api: any = { setButtonText: (t: string) => { btn.textContent = t; return api; }, setCta: () => api, setWarning: () => api, onClick: (cb: any) => { btn.addEventListener("click", cb); return api; } }; fn(api); return this; }
-	addText() { return this; } addSlider() { return this; }
+	setName(n: string) { this.el.createDiv({ cls: "stub-name", text: n }); return this; } setDesc() { return this; } setHeading() { return this; }
+	addButton(fn: (b: any) => void) { const btn = this.el.createEl("button"); const api: any = { buttonEl: btn, setButtonText: (t: string) => { btn.textContent = t; return api; }, setCta: () => api, setWarning: () => api, onClick: (cb: any) => { btn.addEventListener("click", cb); return api; } }; fn(api); return this; }
+	setClass() { return this; }
+	addText(fn: (t: any) => void) { const i = this.el.createEl("input", { type: "text" }); const api: any = { setValue: (v: string) => { i.value = v; return api; }, setPlaceholder: () => api, onChange: (f: any) => { i.addEventListener("input", () => f(i.value)); return api; } }; fn(api); return this; }
+	addSlider(fn: (s: any) => void) { const i = this.el.createEl("input", { type: "range" }); const api: any = { sliderEl: i, setLimits: (a: number, b: number, c: number) => { i.min = String(a); i.max = String(b); i.step = String(c); return api; }, setValue: (v: number) => { i.value = String(v); return api; }, setDynamicTooltip: () => { i.dataset.tip = "1"; return api; }, onChange: (f: any) => { i.addEventListener("input", () => f(Number(i.value))); return api; } }; fn(api); return this; }
 	addToggle(fn: (t: any) => void) { const cb = this.el.createEl("input", { type: "checkbox", cls: "xs-stub-toggle" }); const api: any = { setValue: (v: boolean) => { cb.checked = v; return api; }, onChange: (f: any) => { cb.addEventListener("change", () => f(cb.checked)); return api; } }; fn(api); return this; }
-	addDropdown(fn: (d: any) => void) { const sel = this.el.createEl("select"); const api: any = { addOption: (v: string, t: string) => { const o = sel.createEl("option", { text: t }); o.value = v; return api; }, setValue: (v: string) => { sel.value = v; return api; }, onChange: (f: any) => { sel.addEventListener("change", () => f(sel.value)); return api; } }; fn(api); return this; }
+	addDropdown(fn: (d: any) => void) { const sel = this.el.createEl("select"); const api: any = { addOptions: (o: Record<string, string>) => { for (const [k, v] of Object.entries(o)) api.addOption(k, v); return api; }, addOption: (v: string, t: string) => { const o = sel.createEl("option", { text: t }); o.value = v; return api; }, setValue: (v: string) => { sel.value = v; return api; }, onChange: (f: any) => { sel.addEventListener("change", () => f(sel.value)); return api; } }; fn(api); return this; }
 }
 export type App = any;
 export class TAbstractFile { [k: string]: any; constructor(p: any = {}) { Object.assign(this, p); } }
@@ -119,9 +121,19 @@ export class Plugin extends Component {
 	constructor(public app: any, public manifest: any) { super(); }
 	registerExtensions(ext: string[]) { this.app.__registerExtensions?.(ext); }
 	registerView() {} registerHoverLinkSource() {} addSettingTab() {} addRibbonIcon() {} addCommand() {} registerMarkdownPostProcessor() {}
-	async loadData() { return this.app.__data ?? null; }
-	async saveData() {}
+	async loadData() { return JSON.parse(JSON.stringify(this.app.__data ?? null)); }
+	async saveData(data: any) { this.app.__data = JSON.parse(JSON.stringify(data)); this.app.__saves = (this.app.__saves ?? 0) + 1; }
 }
+/** Like Obsidian: runs once, `ms` after the last call; run() does it right away. */
+export function debounce(cb: (...a: any[]) => any, ms = 0, reset = false) {
+	let timer = 0, args: any[] = [];
+	const go = () => { const a = args; timer = 0; return cb(...a); };
+	const f: any = (...a: any[]) => { args = a; if (timer && !reset) return f; clearTimeout(timer); timer = window.setTimeout(go, ms); return f; };
+	f.cancel = () => { clearTimeout(timer); timer = 0; return f; };
+	f.run = () => { if (!timer) return undefined; clearTimeout(timer); return go(); };
+	return f;
+}
+export const requireApiVersion = (v: string) => { const a = v.split(".").map(Number), b = String((window as any).__api ?? "1.14.4").split(".").map(Number); for (let i = 0; i < 3; i++) if (a[i] !== b[i]) return a[i] < b[i]; return true; };
 
 export class ToggleComponent {
 	private input: HTMLInputElement;
@@ -140,6 +152,8 @@ export class ToggleComponent {
 
 (window as any).createEl = (tag: string, o?: any) => { const d = document.createElement("div"); const el = (d as any).createEl(tag, o); el.remove(); return el; };
 
+(window as any).createDiv = (o?: any) => (window as any).createEl("div", o);
+(window as any).createSpan = (o?: any) => (window as any).createEl("span", o);
 (window as any).activeDocument = document;
 
 export const MarkdownRenderer = { render: async (_app: any, md: string, el: HTMLElement) => { el.setText(md); } };
@@ -161,4 +175,9 @@ export class FileView extends Component {
 	onPaneMenu() {}
 	setEphemeralState() {}
 }
-export class PluginSettingTab { containerEl = document.createElement("div"); constructor(public app: any, public plugin: any) {} }
+export class PluginSettingTab {
+	containerEl = document.createElement("div");
+	constructor(public app: any, _plugin: any) {}
+	/** From 1.13 on Obsidian draws the tab itself; the stub only counts that it was asked to. */
+	update() { (window as any).__updates = ((window as any).__updates ?? 0) + 1; }
+}

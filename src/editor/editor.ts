@@ -1,9 +1,9 @@
 import { App, Component, Notice, Platform } from "obsidian";
-import type { XRelationship, XSheet, XTopic, XWorkbook } from "../model/types";
-import { childList, cleanupChildren, cloneWithNewIds, newId, newTopic, peekChildren, TopicIndex, walk, formatRange } from "../model/tree";
+import type { XImage, XRelationship, XSheet, XTopic, XWorkbook } from "../model/types";
+import { childList, cleanupChildren, cloneTopics, newId, newTopic, peekChildren, TOPIC_LINK, TopicIndex, type TopicRef, walk, formatRange } from "../model/tree";
 import { noteMarkdown, setNoteMarkdown } from "../model/notes";
 import { layoutSheet, reversedOrder, STRUCTURES, getSheetFlag, setSheetFlag, type LNode, type MapLayout, type SheetFlag } from "../render/layout";
-import { renderLayout, relGeometry, translated, topicRadius, type Pt } from "../render/renderer";
+import { renderLayout, relGeometry, topicElement, translated, topicRadius, type Pt } from "../render/renderer";
 import { buildXMindTheme, getTheme, THEME_PREFIX, setThemeFont, themeFont } from "../render/themes";
 import { svgEl, fmt } from "../render/svg";
 import { t } from "../i18n";
@@ -16,7 +16,7 @@ import { onDragLeave, onDragOver, onDrop, onHover } from "./vault-drop";
 import { copyStyle, pasteStyle, paintClick, startPainter, stopPainter } from "./painter";
 import { FormatPanel } from "./panel";
 import { animateTransition as animateTransitionImpl, fadeInContent as fadeInContentImpl } from "./animation";
-import { scheduleApply as scheduleApplyImpl, applyView as applyViewImpl, setView as setViewImpl, stopViewAnimation as stopViewAnimationImpl, wheelZoom as wheelZoomImpl, zoomTo as zoomToImpl, fit as fitImpl, centerRoot as centerRootImpl, zoomBy as zoomByImpl, toMap as toMapImpl, ensureVisible as ensureVisibleImpl, topicAt as topicAtImpl, editZoom as editZoomImpl, onWheel as onWheelImpl } from "./viewport";
+import { scheduleApply as scheduleApplyImpl, applyView as applyViewImpl, setView as setViewImpl, fitView, stopViewAnimation as stopViewAnimationImpl, wheelZoom as wheelZoomImpl, zoomTo as zoomToImpl, fit as fitImpl, centerRoot as centerRootImpl, zoomBy as zoomByImpl, toMap as toMapImpl, ensureVisible as ensureVisibleImpl, topicAt as topicAtImpl, editZoom as editZoomImpl, onWheel as onWheelImpl } from "./viewport";
 import { switchSheet as switchSheetImpl, addSheet as addSheetImpl, renameSheet as renameSheetImpl, duplicateSheet as duplicateSheetImpl, deleteSheet as deleteSheetImpl, moveSheet as moveSheetImpl, startTabDrag as startTabDragImpl, moveSheetTo as moveSheetToImpl, renderSheetBar as renderSheetBarImpl } from "./sheets";
 import { createImeInput, focusImeInput, startEdit as startEditImpl, positionEditor as positionEditorImpl, commitEdit as commitEditImpl, cancelEdit as cancelEditImpl } from "./text-edit";
 import { cancelDrag as cancelDragImpl, hit as hitImpl, isChrome as isChromeImpl, clickKey as clickKeyImpl, onPointerDown as onPointerDownImpl, clearSelection as clearSelectionImpl, onDoubleClick as onDoubleClickImpl, onPointerMove as onPointerMoveImpl, onPointerUp as onPointerUpImpl, draggedIds as draggedIdsImpl, computeDrop as computeDropImpl, clearDragLayer as clearDragLayerImpl, makeDragClone as makeDragCloneImpl, drawDragFeedback as drawDragFeedbackImpl, performDrop as performDropImpl } from "./pointer";
@@ -25,7 +25,7 @@ import { onContextMenu as onContextMenuImpl, showContextMenu as showContextMenuI
 import { copyTopics as copyTopicsImpl, onCopy as onCopyImpl, onPaste as onPasteImpl, pasteTopics as pasteTopicsImpl, pasteFromMenu as pasteFromMenuImpl, copyFromMenu as copyFromMenuImpl, sharedClips, type TopicClip } from "./clipboard";
 import type { ExportSettings } from "./exporting";
 import { buildExportSvg as buildExportSvgImpl, exportName as exportNameImpl, exportPng as exportPngImpl, exportSvg as exportSvgImpl, exportMarkdown as exportMarkdownImpl, copyOutline as copyOutlineImpl, thumbnail as thumbnailImpl } from "./exporting";
-import { isDarkColor, isInput, imageSize, cssEscape } from "./util";
+import { isDarkColor, isInput, imageSize } from "./util";
 import type { Snapshot, DragMode, DropTarget, Hit } from "./types";
 
 /** A vault file dropped onto the map. */
@@ -86,6 +86,8 @@ export class MindMapEditor extends Component {
 	exitLayer: SVGGElement;
 	content: SVGGElement;
 	selLayer: SVGGElement;
+	private ringLayer: SVGGElement;
+	private handleLayer: SVGGElement;
 	dragLayer: SVGGElement;
 	overlay: HTMLElement;
 	sheetBar: HTMLElement;
@@ -161,6 +163,8 @@ export class MindMapEditor extends Component {
 		this.exitLayer = svgEl("g", { class: "xs-exit-layer" }, this.viewport);
 		this.content = svgEl("g", { class: "xs-content" }, this.viewport);
 		this.selLayer = svgEl("g", { class: "xs-selection-layer" }, this.viewport);
+		this.ringLayer = svgEl("g", {}, this.selLayer);
+		this.handleLayer = svgEl("g", {}, this.selLayer);
 		this.dragLayer = svgEl("g", { class: "xs-drag-layer" }, this.viewport);
 		this.overlay = this.canvas.createDiv({ cls: "xs-overlay" });
 		this.hintEl = this.canvas.createDiv({ cls: "xs-hint" });
@@ -177,7 +181,7 @@ export class MindMapEditor extends Component {
 		this.applyGrid();
 	}
 
-	onload(): void {
+	override onload(): void {
 		const c = this.canvas;
 		this.registerDomEvent(c, "pointerdown", (e) => this.onPointerDown(e));
 		this.registerDomEvent(c, "pointermove", (e) => this.onPointerMove(e));
@@ -239,8 +243,13 @@ export class MindMapEditor extends Component {
 		};
 	}
 
-	onunload(): void {
+	/** The map was closed; what still arrives (a dialog, a picture being read) must not touch it any more. */
+	private closed = false;
+
+	override onunload(): void {
+		this.closed = true;
 		this.unlistenWindow();
+		this.panel.close();
 		this.stopLongPress();
 		window.cancelAnimationFrame(this.viewAnim);
 		window.cancelAnimationFrame(this.applyQueued);
@@ -259,8 +268,11 @@ export class MindMapEditor extends Component {
 	 * sheet, view and undo history stay, and undo brings back the version shown before.
 	 */
 	loadWorkbook(wb: XWorkbook, keepView = false, sheetIdx?: number): void {
-		// the topic being edited belongs to the old workbook
+		// a topic being edited or dragged belongs to the old workbook
+		this.replacing = true;
+		this.cancelDrag();
 		this.cancelEdit();
+		this.replacing = false;
 		this.stopPainter();
 		this.cancelRelationship();
 		for (const url of this.imageUrls.values()) URL.revokeObjectURL(url);
@@ -285,17 +297,28 @@ export class MindMapEditor extends Component {
 			this.selRel = this.selBoundary = this.selSummary = null;
 		}
 		if (this.sheetIdx >= wb.sheets.length) this.sheetIdx = 0;
-		this.relayout(keepView);
 		if (!keepView) {
-			this.fit(1, false);
-			this.fadeInContent();
+			// a view of its own: another file may have used the same sheet id
+			this.layoutSheetId = null;
+			this.views.clear();
 		}
+		this.relayout(keepView);
+		if (!keepView) this.fadeInContent();
 		this.renderSheetBar();
 		this.panel.refresh();
 	}
 
+	private replacing = false;
+
+	/** Something was taken back that may have been saved halfway: the file has to be brought in line. */
+	takenBack(): void {
+		if (!this.replacing) this.host.onChange();
+	}
+
 	get sheet(): XSheet {
-		return this.wb.sheets[this.sheetIdx];
+		const sheet = this.wb.sheets[this.sheetIdx] ?? this.wb.sheets[0];
+		if (!sheet) throw new Error("The workbook has no sheets");
+		return sheet;
 	}
 
 	focus(): void {
@@ -341,25 +364,20 @@ export class MindMapEditor extends Component {
 		// never animate between two different sheets: their contents are unrelated
 		const prevSheet = this.layoutSheetId;
 		const sameSheet = prevSheet === this.sheet.id;
-		let fitAfter = false;
 		if (!sameSheet) {
 			animate = false;
 			this.stopTransitions();
 			this.stopViewAnimation();
-			// each sheet keeps its own view; a sheet seen for the first time is fitted
-			if (prevSheet) {
-				this.views.set(prevSheet, { ...this.view });
-				const v = this.views.get(this.sheet.id);
-				if (v) this.view = { ...v };
-				else fitAfter = true;
-			}
+			if (prevSheet) this.views.set(prevSheet, { ...this.view });
 		}
 		this.layoutSheetId = this.sheet.id;
 		this.layout = layoutSheet(this.sheet, this.layoutOptions());
+		// Each sheet keeps its own view; one seen for the first time is fitted. The view is set before
+		// drawing: at another scale the browser would have to lay out all text a second time.
+		if (!sameSheet) this.view = { ...(this.views.get(this.sheet.id) ?? fitView(this, 1)) };
 		for (const id of [...this.sel]) if (!this.layout.nodes.has(id)) this.sel.delete(id);
 		if (this.selRel && !this.sheet.relationships?.some((r) => r.id === this.selRel)) this.selRel = null;
 		this.paint(animate && prev ? { prev, fast: animate === "fast" } : null);
-		if (fitAfter) this.fit(1, false);
 	}
 
 	/** Ends running topic transitions immediately (e.g. when the sheet changes). */
@@ -392,6 +410,7 @@ export class MindMapEditor extends Component {
 			selectedSummary: this.selSummary?.id ?? null,
 			editingId: this.editing?.id ?? null,
 		});
+		this.markedOther = this.otherSelection();
 		this.paintSelection();
 		this.search?.refresh();
 		this.outline?.refresh();
@@ -402,23 +421,70 @@ export class MindMapEditor extends Component {
 		if (canAnimate && anim) this.animateTransition(anim.prev, oldKeyed, anim.fast ? 140 : 260, oldGeo);
 	}
 
-	/** Redraws only selection rings, handles and selected states. */
-	paintSelection(): void {
-		const layer = this.selLayer;
-		layer.empty();
+	/** The element a topic is drawn in; null while it is hidden in a collapsed branch. */
+	topicEl(id: string): SVGElement | null {
+		return topicElement(this.content, id);
+	}
+
+	/** Topic elements that look selected, and the rings around them, by topic. */
+	private marked = new Set<SVGElement>();
+	private rings = new Map<string, { el: SVGElement; size: string; at: string }>();
+	private markedOther = "";
+
+	/** The selected relationship, boundary or summary. */
+	private otherSelection(): string {
+		return [this.selRel, this.selBoundary?.id, this.selSummary?.id].join("|");
+	}
+
+	/** Rings around the selected topics. What did not change stays: a box selection may hold thousands. */
+	private paintRings(): void {
 		const editingId = this.editing?.id ?? null;
-		this.content.querySelectorAll(".xs-topic.is-selected").forEach((el) => el.removeClass("is-selected"));
+		const marked = new Set<SVGElement>();
+		for (const id of this.sel) {
+			const el = this.topicEl(id);
+			if (!el) continue;
+			marked.add(el);
+			if (!this.marked.has(el)) el.addClass("is-selected");
+		}
+		for (const el of this.marked) if (!marked.has(el)) el.removeClass("is-selected");
+		this.marked = marked;
+
+		const rings = new Map<string, { el: SVGElement; size: string; at: string }>();
 		for (const id of this.sel) {
 			const n = this.layout.nodes.get(id);
 			if (!n) continue;
-			this.content.querySelector(`.xs-topic[data-id="${cssEscape(id)}"]`)?.addClass("is-selected");
-			const g = translated("g", `sel:${id}`, n.x, n.y, { class: "xs-sel" + (id === editingId ? " is-editing" : "") }, layer);
 			const r = topicRadius(n) + 1;
-			svgEl("rect", { x: -6, y: -6, width: fmt(n.w + 12), height: fmt(n.h + 12), rx: fmt(r + 2), class: "xs-sel-glow" }, g);
-			svgEl("rect", { x: -4, y: -4, width: fmt(n.w + 8), height: fmt(n.h + 8), rx: fmt(r), class: "xs-sel-ring" }, g);
+			const size = `${n.w},${n.h},${r},${id === editingId}`;
+			const at = `translate(${fmt(n.x)},${fmt(n.y)})`;
+			let ring = this.rings.get(id);
+			if (ring?.size === size) {
+				this.rings.delete(id);
+				if (ring.at !== at) {
+					ring.at = at;
+					ring.el.setAttribute("data-tx", fmt(n.x));
+					ring.el.setAttribute("data-ty", fmt(n.y));
+					ring.el.setAttribute("transform", at);
+				}
+			} else {
+				const el = translated("g", `sel:${id}`, n.x, n.y, { class: "xs-sel" + (id === editingId ? " is-editing" : "") }, this.ringLayer);
+				svgEl("rect", { x: -6, y: -6, width: fmt(n.w + 12), height: fmt(n.h + 12), rx: fmt(r + 2), class: "xs-sel-glow" }, el);
+				svgEl("rect", { x: -4, y: -4, width: fmt(n.w + 8), height: fmt(n.h + 8), rx: fmt(r), class: "xs-sel-ring" }, el);
+				ring = { el, size, at };
+			}
+			rings.set(id, ring);
 		}
+		for (const old of this.rings.values()) old.el.remove();
+		this.rings = rings;
+	}
+
+	/** Redraws only selection rings, handles and selected states. */
+	paintSelection(): void {
+		this.paintRings();
+		const layer = this.handleLayer;
+		layer.empty();
+		const editingId = this.editing?.id ?? null;
 		// width handle for a single selected topic
-		const only = this.sel.size === 1 ? this.layout.nodes.get([...this.sel][0]) : undefined;
+		const only = this.sel.size === 1 ? this.layout.nodes.get(this.primary() ?? "") : undefined;
 		if (only && only.id !== editingId) {
 			const left = this.handleOnLeft(only);
 			const hx = left ? only.x - 4 : only.x + only.w + 4;
@@ -448,12 +514,16 @@ export class MindMapEditor extends Component {
 			svgEl("circle", { cx: fmt(geo.c1.x), cy: fmt(geo.c1.y), r: 6, class: "xs-cp", "data-cp": "0" }, g);
 			svgEl("circle", { cx: fmt(geo.c2.x), cy: fmt(geo.c2.y), r: 6, class: "xs-cp", "data-cp": "1" }, g);
 		}
-		const toggleSel = (selector: string, attr: string, id: string | null) => {
-			this.content.querySelectorAll(selector).forEach((el) => el.toggleClass("is-selected", !!id && el.getAttribute(attr) === id));
-		};
-		toggleSel(".xs-relationship", "data-rel", this.selRel);
-		toggleSel(".xs-boundary", "data-boundary", this.selBoundary?.id ?? null);
-		toggleSel(".xs-summary", "data-summary", this.selSummary?.id ?? null);
+		const other = this.otherSelection();
+		if (other !== this.markedOther) {
+			this.markedOther = other;
+			const toggleSel = (selector: string, attr: string, id: string | null) => {
+				this.content.querySelectorAll(selector).forEach((el) => el.toggleClass("is-selected", !!id && el.getAttribute(attr) === id));
+			};
+			toggleSel(".xs-relationship", "data-rel", this.selRel);
+			toggleSel(".xs-boundary", "data-boundary", this.selBoundary?.id ?? null);
+			toggleSel(".xs-summary", "data-summary", this.selSummary?.id ?? null);
+		}
 		this.updateToolbarState();
 	}
 
@@ -513,8 +583,8 @@ export class MindMapEditor extends Component {
 		return ensureVisibleImpl(this, id);
 	}
 
-	topicAt(p: Pt, pad = 0): LNode | null {
-		return topicAtImpl(this, p, pad);
+	topicAt(p: Pt, pad = 0, except?: ReadonlySet<LNode>): LNode | null {
+		return topicAtImpl(this, p, pad, except);
 	}
 
 	/* ================================================================ */
@@ -540,53 +610,78 @@ export class MindMapEditor extends Component {
 		this.relayout();
 		this.renderSheetBar();
 		this.panel.refresh();
-		this.host.onChange();
 	}
 
-	pushUndo(s: Snapshot): void {
-		const before = this.undoStack[this.undoStack.length - 1]?.sheets;
+	/**
+	 * Adds a step to the undo or redo history: at most 200, and fewer (but at least 20) when a big
+	 * map would fill the memory. Sheets that did not change share their text with the step before.
+	 */
+	private remember(stack: Snapshot[], s: Snapshot): void {
+		const before = stack[stack.length - 1]?.sheets;
 		s.size = s.sheets.reduce((sum, x, i) => sum + (before?.[i] === x ? 0 : x.length), 0);
-		this.undoStack.push(s);
-		// at most 200 steps, and fewer (but at least 20) when a big map would fill the memory
+		stack.push(s);
 		let total = 0;
 		let keep = 0;
-		for (const old of [...this.undoStack].reverse()) {
-			total += old.size ?? 0;
+		for (let i = stack.length - 1; i >= 0; i--) {
+			total += stack[i]?.size ?? 0;
 			if (keep >= 200 || (keep >= 20 && total > UNDO_CHARS)) break;
 			keep++;
 		}
-		this.undoStack.splice(0, this.undoStack.length - keep);
+		stack.splice(0, stack.length - keep);
+	}
+
+	pushUndo(s: Snapshot): void {
+		this.remember(this.undoStack, s);
 		this.redoStack = [];
 	}
 
-	/** Runs fn as one undoable change. When nothing changed, no undo step is added and nothing is saved. */
+	/**
+	 * Runs fn as one undoable change, completely or not at all: when it fails halfway, the map goes
+	 * back to what it was. When nothing changed, no undo step is added and nothing is saved.
+	 */
 	mutate(fn: () => void, opts: { refreshPanel?: boolean; sheets?: boolean; animate?: boolean } = {}): void {
+		// a dialog of this map may still have been open when it was closed
+		if (this.closed) return;
 		if (this.editing) this.commitEdit();
 		const snap = this.snapshot();
-		fn();
-		const now = this.snapshot().sheets;
-		const changed = now.length !== snap.sheets.length || now.some((s, i) => s !== snap.sheets[i]);
-		if (changed) this.pushUndo(snap);
-		this.relayout(opts.animate ?? true);
+		let changed: boolean;
+		try {
+			fn();
+			// relationships go with the topics they belong to
+			if (!opts.sheets) pruneRelationships(this.sheet, snap.sheets[snap.sheetIdx] ?? "");
+			const now = this.snapshot().sheets;
+			changed = now.length !== snap.sheets.length || now.some((s, i) => s !== snap.sheets[i]);
+			this.relayout(opts.animate ?? true);
+		} catch (e) {
+			this.restore(snap);
+			new Notice(t().actionFailed);
+			throw e;
+		}
+		if (changed) {
+			this.pushUndo(snap);
+			this.updateToolbarState();
+		}
 		if (opts.sheets) this.renderSheetBar();
 		if (opts.refreshPanel !== false) this.panel.refresh();
 		if (changed) this.host.onChange();
 	}
 
 	undo(): void {
-		if (this.editing) this.commitEdit();
-		const s = this.undoStack.pop();
-		if (!s) return;
-		this.redoStack.push(this.snapshot());
-		this.restore(s);
+		this.travel(this.undoStack, this.redoStack);
 	}
 
 	redo(): void {
+		this.travel(this.redoStack, this.undoStack);
+	}
+
+	private travel(from: Snapshot[], to: Snapshot[]): void {
 		if (this.editing) this.commitEdit();
-		const s = this.redoStack.pop();
+		// committing the text above may have started a new history
+		const s = (from === this.undoStack || from === this.redoStack ? from : []).pop();
 		if (!s) return;
-		this.undoStack.push(this.snapshot());
+		this.remember(to, this.snapshot());
 		this.restore(s);
+		this.host.onChange();
 	}
 
 	index(): TopicIndex {
@@ -701,9 +796,8 @@ export class MindMapEditor extends Component {
 		this.mutate(() => {
 			const parent = ref.parent as XTopic;
 			const list = childList(parent, "attached");
-			const topic = list[ref.index];
 			created = newTopic(parent.id === this.sheet.rootTopic.id ? t().mainTopic : t().subtopic);
-			created.children = { attached: [topic] };
+			created.children = { attached: [ref.topic] };
 			list[ref.index] = created;
 		});
 		if (created) this.afterCreate((created as XTopic).id);
@@ -728,7 +822,7 @@ export class MindMapEditor extends Component {
 			return;
 		}
 		this.select(id);
-		this.startEdit(id, undefined, true);
+		this.startEdit(id);
 	}
 
 	deleteSelection(): void {
@@ -768,17 +862,16 @@ export class MindMapEditor extends Component {
 					if (i >= 0) list.splice(i, 1);
 					cleanupChildren(t0);
 				}
-				pruneRelationships(this.sheet);
 			});
 			this.selSummary = null;
 			this.panel.refresh();
 			return;
 		}
 		const ids = this.topLevelSelection();
-		if (!ids.length) return;
-		const idx = this.index();
+		const [firstId] = ids;
+		if (!firstId) return;
 		// choose next selection
-		const firstRef = idx.get(ids[0]);
+		const firstRef = this.index().get(firstId);
 		let next: string | null = null;
 		if (firstRef?.parent) {
 			const sib = peekChildren(firstRef.parent, "attached");
@@ -793,7 +886,6 @@ export class MindMapEditor extends Component {
 			const sides = rightSide(this.sheet.rootTopic);
 			for (const id of ids) removeTopic(this.sheet, id, all);
 			keepSides(this.sheet.rootTopic, sides);
-			pruneRelationships(this.sheet);
 			this.sel.clear();
 		});
 		this.select(next);
@@ -836,7 +928,10 @@ export class MindMapEditor extends Component {
 		if (j < 0 || j >= list.length) return;
 		this.mutate(() => {
 			const l = childList(ref.parent as XTopic, "attached");
-			[l[ref.index], l[j]] = [l[j], l[ref.index]];
+			const other = l[j];
+			if (!other) return;
+			l[j] = ref.topic;
+			l[ref.index] = other;
 		});
 	}
 
@@ -960,9 +1055,9 @@ export class MindMapEditor extends Component {
 	}
 
 	async editLabels(): Promise<void> {
-		const topics = this.selectedTopics();
-		if (!topics.length) return;
-		const current = (topics[0].labels ?? []).join(", ");
+		const [first] = this.selectedTopics();
+		if (!first) return;
+		const current = (first.labels ?? []).join(", ");
 		const v = await promptText(this.host.app, t().labels, current, t().labelsHint);
 		if (v === null) return;
 		this.setLabels([...this.sel], v);
@@ -986,9 +1081,9 @@ export class MindMapEditor extends Component {
 
 	toggleMarker(markerId: string): void {
 		const group = markerId.split("-")[0];
-		const topics = this.selectedTopics();
-		if (!topics.length) return;
-		const has = topics[0].markers?.some((m) => m.markerId === markerId) ?? false;
+		const [first] = this.selectedTopics();
+		if (!first) return;
+		const has = first.markers?.some((m) => m.markerId === markerId) ?? false;
 		this.mutate(() => {
 			const idx = this.index();
 			for (const id of this.sel) {
@@ -1009,6 +1104,11 @@ export class MindMapEditor extends Component {
 	}
 
 	setStyleProp(key: string, value: string | null, ids?: string[]): void {
+		this.setStyleProps({ [key]: value }, ids);
+	}
+
+	/** Sets several style properties in one step; null removes one. Without ids, for the selected topics. */
+	setStyleProps(change: Record<string, string | null>, ids?: string[]): void {
 		const targets = ids ?? [...this.sel];
 		if (!targets.length) return;
 		this.mutate(() => {
@@ -1016,11 +1116,13 @@ export class MindMapEditor extends Component {
 			for (const id of targets) {
 				const t0 = idx.topic(id);
 				if (!t0) continue;
-				if (!t0.style) t0.style = { id: newId(), properties: {} };
-				if (!t0.style.properties) t0.style.properties = {};
-				if (value === null || value === "") delete t0.style.properties[key];
-				else t0.style.properties[key] = value;
-				if (!Object.keys(t0.style.properties).length) delete t0.style;
+				const props = { ...t0.style?.properties };
+				for (const [key, value] of Object.entries(change)) {
+					if (value === null || value === "") delete props[key];
+					else props[key] = value;
+				}
+				if (Object.keys(props).length) t0.style = { ...(t0.style ?? { id: newId() }), properties: props };
+				else delete t0.style;
 			}
 		});
 	}
@@ -1144,7 +1246,7 @@ export class MindMapEditor extends Component {
 				if (kids.length < 2) continue;
 				const w = Math.max(...kids.map((k) => k.w));
 				for (const k of kids) {
-					const topic = this.index().topic(k.id);
+					const topic = idx.topic(k.id);
 					if (topic) topic.width = Math.round(k.textW + (w - k.w));
 				}
 			}
@@ -1167,37 +1269,39 @@ export class MindMapEditor extends Component {
 		if (img) await this.insertImageBytes(id, img.bytes, img.name);
 	}
 
+	private fileInput: HTMLInputElement | null = null;
+
 	insertImageFromComputer(): void {
 		const id = this.primary();
 		if (!id) return;
-		const input = activeDocument.body.createEl("input", { type: "file", attr: { accept: "image/*" } });
-		input.addClass("xs-hidden-input");
+		// inside the editor, so it is gone at the latest when the map is closed
+		this.fileInput?.remove();
+		const input = (this.fileInput = this.overlay.createEl("input", { type: "file", cls: "xs-hidden-input", attr: { accept: "image/*" } }));
+		input.addEventListener("cancel", () => input.remove());
 		input.addEventListener("change", () => {
 			const f = input.files?.[0];
 			input.remove();
-			if (!f) return;
-			void f.arrayBuffer().then((buf) => this.insertImageBytes(id, new Uint8Array(buf), f.name));
+			if (f) void f.arrayBuffer().then((buf) => this.insertImageBytes(id, new Uint8Array(buf), f.name));
 		});
 		input.click();
 	}
 
 	async insertImageBytes(id: string, bytes: Uint8Array, name: string): Promise<void> {
+		const image = await this.addPicture(bytes, name);
+		this.mutate(() => {
+			const t0 = this.index().topic(id);
+			if (t0) t0.image = image;
+		});
+	}
+
+	/** Puts a picture into the file, for a topic to show at a comfortable size. */
+	async addPicture(bytes: Uint8Array, name: string): Promise<XImage> {
 		const ext = (name.split(".").pop() ?? "png").toLowerCase().replace(/[^a-z0-9]/g, "") || "png";
 		const path = `resources/${newId()}.${ext}`;
 		const size = await imageSize(bytes, mimeFor(path));
-		let w = size.w;
-		let h = size.h;
-		const max = 240;
-		if (w > max || h > max) {
-			const r = Math.min(max / w, max / h);
-			w = Math.round(w * r);
-			h = Math.round(h * r);
-		}
+		const r = Math.min(1, 240 / size.w, 240 / size.h);
 		this.wb.files.set(path, bytes);
-		this.mutate(() => {
-			const t0 = this.index().topic(id);
-			if (t0) t0.image = { src: `xap:${path}`, width: w, height: h };
-		});
+		return { src: `xap:${path}`, width: Math.max(1, Math.round(size.w * r)), height: Math.max(1, Math.round(size.h * r)) };
 	}
 
 	removeImage(): void {
@@ -1263,20 +1367,25 @@ export class MindMapEditor extends Component {
 		const ids = this.topLevelSelection();
 		const created: string[] = [];
 		this.mutate(() => {
-			for (const id of ids) {
-				const ref = this.index().get(id);
-				if (!ref?.parent) continue;
-				const copy = cloneWithNewIds(ref.topic);
+			const idx = this.index();
+			// a summary belongs to its brace and cannot stand next to itself
+			const refs = ids.map((id) => idx.get(id)).filter((r): r is TopicRef & { parent: XTopic } => !!r?.parent && r.kind !== "summary");
+			const copies = cloneTopics(refs.map((r) => r.topic));
+			for (const [i, ref] of refs.entries()) {
+				const { id } = ref.topic;
+				const copy = copies[i];
+				if (!copy) continue;
 				created.push(copy.id);
 				if (ref.kind === "attached") {
 					const root = this.sheet.rootTopic;
 					const sides = ref.parent === root ? rightSide(root) : null;
-					insertAttached(ref.parent, ref.index + 1, copy);
+					// earlier copies have moved the topics behind them
+					insertAttached(ref.parent, childList(ref.parent, "attached").indexOf(ref.topic) + 1, copy);
 					keepSides(root, sides, [copy.id], sides?.has(id));
 				} else if (ref.kind === "detached") {
 					copy.position = { x: (ref.topic.position?.x ?? 0) + 30, y: (ref.topic.position?.y ?? 0) + 30 };
 					childList(ref.parent, "detached").push(copy);
-				}
+				} else if (ref.kind === "callout") childList(ref.parent, "callout").push(copy);
 			}
 		});
 		if (created.length) {
@@ -1356,8 +1465,8 @@ export class MindMapEditor extends Component {
 	/* inline text editing                                               */
 	/* ================================================================ */
 
-	startEdit(id: string, initial?: string, selectAll = false): void {
-		return startEditImpl(this, id, initial, selectAll);
+	startEdit(id: string, initial?: string): void {
+		return startEditImpl(this, id, initial);
 	}
 
 	positionEditor(): void {
@@ -1417,11 +1526,11 @@ export class MindMapEditor extends Component {
 	/* ================================================================ */
 
 	hit(target: EventTarget | null): Hit {
-		return hitImpl(this, target);
+		return hitImpl(target);
 	}
 
 	isChrome(target: EventTarget | null): boolean {
-		return isChromeImpl(this, target);
+		return isChromeImpl(target);
 	}
 
 	clickKey(h: Hit, p: Pt): string {
@@ -1533,8 +1642,7 @@ export class MindMapEditor extends Component {
 	/* ================================================================ */
 
 	primary(): string | null {
-		const arr = [...this.sel];
-		return arr.length ? arr[arr.length - 1] : null;
+		return [...this.sel].pop() ?? null;
 	}
 
 	onKeyDown(e: KeyboardEvent): void {
@@ -1602,23 +1710,14 @@ export class MindMapEditor extends Component {
 	}
 
 	followLink(href: string): void {
-		const m = /^xmind:#(.+)$/.exec(href);
-		if (m) {
-			const id = m[1];
-			const si = this.wb.sheets.findIndex((s) => {
-				let found = false;
-				walk(s.rootTopic, (x) => {
-					if (x.id === id) found = true;
-				});
-				return found;
-			});
-			if (si >= 0) {
-				this.switchSheet(si);
-				this.reveal(id);
-			}
-			return;
-		}
-		this.host.openHref(href);
+		if (!href.startsWith(TOPIC_LINK)) return this.host.openHref(href);
+		const id = href.slice(TOPIC_LINK.length);
+		// the shown sheet first: files put together by other tools may use an id twice
+		const has = (s: XSheet) => new TopicIndex(s).get(id) !== undefined;
+		const sheet = has(this.sheet) ? this.sheetIdx : this.wb.sheets.findIndex(has);
+		if (sheet < 0) return;
+		this.switchSheet(sheet);
+		this.reveal(id);
 	}
 
 	/* ================================================================ */
@@ -1635,6 +1734,3 @@ export class MindMapEditor extends Component {
 		return updateToolbarStateImpl(this);
 	}
 }
-
-/* ------------------------------------------------------------------ */
-

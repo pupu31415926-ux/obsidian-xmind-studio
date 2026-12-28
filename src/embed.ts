@@ -1,9 +1,10 @@
 import { App, Component, setIcon, TFile } from "obsidian";
 import type XMindStudioPlugin from "./main";
-import { readWorkbook } from "./model/xmind-io";
-import { resolveSubpath, TopicIndex, walk } from "./model/tree";
+import { equalBytes, errorText, MapFileError, readWorkbook } from "./model/xmind-io";
+import { resolveSubpath, TOPIC_LINK, TopicIndex, walk } from "./model/tree";
 import { layoutSheet, type MapLayout } from "./render/layout";
 import { renderLayout } from "./render/renderer";
+import { shrunkPicture } from "./render/pictures";
 import { svgEl } from "./render/svg";
 import { bytesToDataUrl, mimeFor } from "./editor/export";
 import { asElement } from "./editor/util";
@@ -35,18 +36,23 @@ export class XMindEmbed extends Component {
 	private pointers = new Map<number, { x: number; y: number }>();
 	private pinch: { d0: number; k0: number } | null = null;
 	private lastClick = 0;
-	/** Pictures of the loaded file as data URLs, so folding a branch does not encode them again. */
-	private images = new Map<string, string>();
+	/** Pictures of the loaded file, scaled down and ready to draw. */
+	private pictures = new Map<string, string>();
+	/** Counts loads, so one that finishes late is recognised. */
+	private turn = 0;
+	private timer = 0;
+	private stale = false;
+	private visible = true;
 
 	constructor(private plugin: XMindStudioPlugin, private app: App, container: HTMLElement, private file: TFile, private subpath: string) {
 		super();
 		this.el = container.createDiv({ cls: "xs-embed" });
 	}
 
-	onload(): void {
+	override onload(): void {
 		this.registerEvent(
 			this.app.vault.on("modify", (f) => {
-				if (f.path === this.file.path) void this.loadFile();
+				if (f.path === this.file.path) this.changed();
 			}),
 		);
 		const el = this.el;
@@ -70,30 +76,109 @@ export class XMindEmbed extends Component {
 		});
 		ro.observe(el);
 		this.register(() => ro.disconnect());
+		const io = new IntersectionObserver((seen) => {
+			this.visible = seen[seen.length - 1]?.isIntersecting ?? true;
+			if (this.visible && this.stale) this.changed();
+		});
+		io.observe(el);
+		this.register(() => io.disconnect());
+	}
+
+	override onunload(): void {
+		window.clearTimeout(this.timer);
+		this.turn++;
+		this.wb = null;
+		this.layout = null;
+		this.pictures.clear();
+	}
+
+	/**
+	 * The file changed. A map that is being edited is saved every other second, and reading it again
+	 * takes a moment: wait for a pause, and do nothing while the preview is not on screen.
+	 */
+	private changed(): void {
+		this.stale = true;
+		window.clearTimeout(this.timer);
+		if (this.visible) this.timer = window.setTimeout(() => void this.loadFile(), 400);
 	}
 
 	async loadFile(): Promise<void> {
-		const el = this.el;
+		const turn = ++this.turn;
+		this.stale = false;
+		window.clearTimeout(this.timer);
 		try {
-			const wb = readWorkbook(await this.app.vault.readBinary(this.file));
+			const wb = readWorkbook(await this.app.vault.readBinary(this.file), { displayOnly: true });
+			// a later version was read faster, or the note was closed
+			if (turn !== this.turn) return;
+			// pictures that are still the same keep their identity, so they are not scaled down again
+			for (const [path, bytes] of wb.files) {
+				const known = this.wb?.files.get(path);
+				if (known && equalBytes(known, bytes)) wb.files.set(path, known);
+				else this.pictures.delete(`xap:${path}`);
+			}
 			this.wb = wb;
-			this.images.clear();
 			const first = !this.svg;
 			const target = first ? resolveSubpath(wb.sheets, this.subpath) : null;
 			if (first) this.sheetIdx = target?.sheet ?? 0;
 			if (this.sheetIdx >= wb.sheets.length) this.sheetIdx = 0;
-			if (target?.topicId) {
-				const idx = new TopicIndex(wb.sheets[this.sheetIdx]);
-				for (let p = idx.parent(target.topicId); p; p = idx.parent(p.id)) if (p.branch === "folded") this.localFolds.set(p.id, false);
-			}
 			this.build();
+			if (target?.topicId) this.unfoldTo(target.topicId);
 			this.renderSheet(first || !this.fitted);
 			if (target?.topicId) this.centerOn(target.topicId);
+			await this.loadPictures();
 		} catch (e) {
-			el.empty();
+			if (turn !== this.turn) return;
+			console.warn(`XMind Studio: ${this.file.path} cannot be shown`, e);
+			this.el.empty();
 			this.svg = null;
-			el.createDiv({ cls: "xs-embed-error", text: `${this.file.name}: ${(e as Error).message}` });
+			this.fitted = false;
+			const reason = e instanceof MapFileError ? { damaged: t().errDamaged, password: t().errPassword, empty: t().errEmpty }[e.reason] : errorText(e);
+			this.el.createDiv({ cls: "xs-embed-error", text: `${this.file.name}: ${reason}` });
 		}
+	}
+
+	/** Pictures come after the map itself: scaling down photos takes a moment. */
+	private async loadPictures(): Promise<void> {
+		const { wb, turn } = this;
+		const wanted = new Map<string, number>();
+		for (const n of this.layout?.all ?? []) {
+			const src = n.topic.image?.src;
+			if (n.image && src?.startsWith("xap:") && !this.pictures.has(src) && wb?.files.has(src.slice(4))) wanted.set(src, Math.max(wanted.get(src) ?? 0, n.image.w, n.image.h));
+		}
+		if (!wb || !wanted.size) return;
+		await Promise.all(
+			Array.from(wanted, async ([src, size]) => {
+				const path = src.slice(4);
+				const bytes = wb.files.get(path);
+				if (!bytes) return;
+				// sharp up to three times its size; animated pictures stay as they are
+				const url = /\.gif$/i.test(path) ? bytesToDataUrl(bytes, mimeFor(path)) : await shrunkPicture(bytes, path, size * 3);
+				if (turn === this.turn) this.pictures.set(src, url);
+			}),
+		);
+		if (turn === this.turn) this.renderSheet(false);
+	}
+
+	/** Opens the branches a topic is hidden in, in this preview only. */
+	private unfoldTo(id: string): void {
+		const sheet = this.sheet;
+		if (!sheet) return;
+		const idx = new TopicIndex(sheet);
+		for (let p = idx.parent(id); p; p = idx.parent(p.id)) if (p.branch === "folded") this.localFolds.set(p.id, false);
+	}
+
+	/** Follows a link from one topic to another within the preview. */
+	private goTo(id: string): void {
+		const { wb } = this;
+		if (!wb) return;
+		const has = (s: XSheet | null) => !!s && new TopicIndex(s).get(id) !== undefined;
+		const sheet = has(this.sheet) ? this.sheetIdx : wb.sheets.findIndex(has);
+		if (sheet < 0) return;
+		this.sheetIdx = sheet;
+		this.unfoldTo(id);
+		this.renderSheet(false);
+		this.centerOn(id);
+		void this.loadPictures();
 	}
 
 	private get sheet(): XSheet | null {
@@ -141,16 +226,7 @@ export class XMindEmbed extends Component {
 		});
 		const layout = layoutSheet(sheet, {
 			autoMaxWidth: this.plugin.settings.autoMaxWidth,
-			resolveImage: (src) => {
-				if (!src.startsWith("xap:")) return /^(data:|https?:)/.test(src) ? src : null;
-				const known = this.images.get(src);
-				if (known) return known;
-				const bytes = wb.files.get(src.slice(4));
-				if (!bytes) return null;
-				const url = bytesToDataUrl(bytes, mimeFor(src));
-				this.images.set(src, url);
-				return url;
-			},
+			resolveImage: (src) => this.pictures.get(src) ?? (/^(data:|https?:)/.test(src) ? src : null),
 		});
 		this.layout = layout;
 		this.contentG.empty();
@@ -175,6 +251,7 @@ export class XMindEmbed extends Component {
 				if (i === this.sheetIdx) return;
 				this.sheetIdx = i;
 				this.renderSheet(true);
+				void this.loadPictures();
 			});
 		});
 	}
@@ -230,8 +307,8 @@ export class XMindEmbed extends Component {
 		if (asElement(e.target)?.closest(".xs-embed-tools, .xs-embed-bar")) return;
 		if (e.button !== 0 && e.pointerType === "mouse") return;
 		this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-		if (this.pointers.size === 2) {
-			const [a, b] = [...this.pointers.values()];
+		const [a, b] = this.pointers.size === 2 ? [...this.pointers.values()] : [];
+		if (a && b) {
 			this.pinch = { d0: Math.hypot(a.x - b.x, a.y - b.y), k0: this.view.k };
 			this.drag = null;
 			return;
@@ -241,8 +318,8 @@ export class XMindEmbed extends Component {
 
 	private onPointerMove(e: PointerEvent): void {
 		if (this.pointers.has(e.pointerId)) this.pointers.set(e.pointerId, { x: e.clientX, y: e.clientY });
-		if (this.pinch && this.pointers.size === 2) {
-			const [a, b] = [...this.pointers.values()];
+		const [a, b] = this.pointers.size === 2 ? [...this.pointers.values()] : [];
+		if (this.pinch && a && b) {
 			const rect = this.el.getBoundingClientRect();
 			const k = this.pinch.k0 * (Math.hypot(a.x - b.x, a.y - b.y) / Math.max(1, this.pinch.d0));
 			this.zoomAt(k / this.view.k, (a.x + b.x) / 2 - rect.left, (a.y + b.y) / 2 - rect.top);
@@ -289,7 +366,8 @@ export class XMindEmbed extends Component {
 				if (x.id === topicId) href = x.href;
 			});
 			if (href) {
-				this.plugin.openHref(href, this.file.path);
+				if (href.startsWith(TOPIC_LINK)) this.goTo(href.slice(TOPIC_LINK.length));
+				else this.plugin.openHref(href, this.file.path);
 				return;
 			}
 		}
@@ -321,6 +399,7 @@ export class XMindEmbed extends Component {
 			this.view.y = sy - after.y * this.view.k;
 			this.applyView();
 		}
+		void this.loadPictures();
 	}
 
 	private async open(newTab: boolean): Promise<void> {

@@ -19,7 +19,7 @@ export function createImeInput(ed: MindMapEditor): void {
 		if (ed.ime !== ta) return;
 		const id = ed.primary();
 		if (!id || ed.painter || ed.relFrom || ed.drag.kind !== "none") return;
-		startEdit(ed, id, ta.value, false, ta);
+		startEdit(ed, id, ta.value, ta);
 	};
 	ta.addEventListener("compositionstart", begin);
 	ta.addEventListener("input", (e) => {
@@ -49,7 +49,7 @@ export function placeImeInput(ed: MindMapEditor, id: string): void {
  * Edits a topic in place: the topic grows live as you type, like XMind.
  * `field` is the invisible text field when typing started in it.
  */
-export function startEdit(ed: MindMapEditor, id: string, initial?: string, selectAll = false, field?: HTMLTextAreaElement): void {
+export function startEdit(ed: MindMapEditor, id: string, initial?: string, field?: HTMLTextAreaElement): void {
 	if (ed.editing) ed.commitEdit();
 	const n = ed.layout.nodes.get(id);
 	if (!n) return;
@@ -155,4 +155,6 @@ export function cancelEdit(ed: MindMapEditor): void {
 	const topic = ed.index().topic(cur.id);
 	if (topic) topic.title = cur.original;
 	ed.relayout("fast");
+	// what had been typed may have been saved in the meantime
+	if (cur.ta.value !== cur.original) ed.takenBack();
 }

@@ -42,7 +42,9 @@ const xSpan = (b: GuideBox): Span => ({ lo: b.x, size: b.w });
 const ySpan = (b: GuideBox): Span => ({ lo: b.y, size: b.h });
 
 /** Edges align with edges and centres with centres: [moving, other]. */
-function pairs(m: Span, o: Span): [number, number][] {
+type Pair = [moving: number, other: number];
+
+function pairs(m: Span, o: Span): [low: Pair, high: Pair, middle: Pair, ...mixed: Pair[]] {
 	const m1 = m.lo + m.size;
 	const o1 = o.lo + o.size;
 	return [

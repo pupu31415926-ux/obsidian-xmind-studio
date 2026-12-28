@@ -1,4 +1,4 @@
-import { type MapLayout } from "../render/layout";
+import type { LNode, MapLayout } from "../render/layout";
 import { EASE, SUPPORTS_D, commands, collapsePath } from "./util";
 import type { MindMapEditor } from "./editor";
 
@@ -67,10 +67,26 @@ export function animateTransition(ed: MindMapEditor, prev: MapLayout, oldKeyed: 
 	const spawnSpan = maxSpawn ? (maxSpawn - 1) * step + levelDur * 0.6 : 0;
 	const timing = (delay: number, dur = duration): KeyframeAnimationOptions => ({ duration: dur, delay, easing: EASE, fill: delay ? "backwards" : "none" });
 
+	// What is off the screen before and after needs no animation: starting one takes longer than
+	// drawing the topic, and in a large map at a readable size that is nearly all of them.
+	const { x, y, k } = ed.view;
+	const w = ed.canvas.clientWidth / k;
+	const h = ed.canvas.clientHeight / k;
+	const near = (n: LNode | undefined) => !!n && n.x < -x / k + w * 1.5 && n.x + n.w > -x / k - w * 0.5 && n.y < -y / k + h * 1.5 && n.y + n.h > -y / k - h * 0.5;
+	const offscreen = (key: string) => {
+		const [, id] = /^(?:t|c|co|sel):(.*)$/s.exec(key) ?? [];
+		if (id === undefined) return false;
+		const now = ed.layout.nodes.get(id);
+		const before = prev.nodes.get(id);
+		// a line is on the screen as soon as one of its ends is
+		return ![now, before, now?.parent, before?.parent].some((n) => near(n ?? undefined));
+	};
+
 	const seen = new Set<string>();
 	for (const el of newEls) {
 		const key = el.getAttribute("data-key") as string;
 		seen.add(key);
+		if (offscreen(key)) continue;
 		const old = oldGeo.get(key);
 		if (el.hasAttribute("data-tx")) {
 			const nx = parseFloat(el.getAttribute("data-tx") as string);
@@ -118,7 +134,7 @@ export function animateTransition(ed: MindMapEditor, prev: MapLayout, oldKeyed: 
 
 	// ---- exits ----
 	for (const [key, el] of oldKeyed) {
-		if (seen.has(key)) continue;
+		if (seen.has(key) || offscreen(key)) continue;
 		const exitOpts = (delay: number, dur: number): KeyframeAnimationOptions => ({ duration: dur, delay, easing: "cubic-bezier(0.4, 0, 0.2, 1)", fill: "both" });
 		if (key.startsWith("t:")) {
 			const id = key.slice(2);

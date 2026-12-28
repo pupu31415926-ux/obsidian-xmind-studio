@@ -1,10 +1,11 @@
 import { MarkdownRenderChild, MarkdownView, Notice, normalizePath, Plugin, TFile, TFolder, type TAbstractFile } from "obsidian";
 import { XMindView, VIEW_TYPE } from "./view";
-import { DEFAULT_SETTINGS, XMindStudioSettingTab, type XMindStudioSettings } from "./settings";
-import { createWorkbook, writeWorkbook } from "./model/xmind-io";
+import { cleanSettings, saveLater, XMindStudioSettingTab, type XMindStudioSettings } from "./settings";
+import { createSheet, errorText, newWorkbook, toArrayBuffer, writeWorkbook } from "./model/xmind-io";
 import { newTopic, peekChildren, walk } from "./model/tree";
 import { buildXMindTheme } from "./render/themes";
 import { outlineToTopics } from "./editor/ops";
+import { writeClipboard } from "./editor/clipboard";
 import { askOverwrite, pickFile } from "./editor/modals";
 import { XMindEmbed } from "./embed";
 import { t, fmtT, setLanguage } from "./i18n";
@@ -22,15 +23,24 @@ interface EmbedRegistry {
 /** Links a map file must not be able to run: they could execute code inside Obsidian. */
 const BLOCKED_SCHEME = /^(javascript|vbscript|data|blob):/i;
 
+/** [[Note#Heading|Text]] */
+const WIKI_LINK = /^\[\[([^\]|#]+)(#[^\]|]*)?(\|[^\]]*)?\]\]$/;
+
 const IMAGE_EXT = ["png", "jpg", "jpeg", "gif", "webp", "svg", "bmp"];
 
 export default class XMindStudioPlugin extends Plugin {
-	settings: XMindStudioSettings = { ...DEFAULT_SETTINGS };
+	override settings: XMindStudioSettings = cleanSettings(null);
 
-	async onload(): Promise<void> {
-		await this.loadSettings();
+	/** Stores the settings a moment after the last change. */
+	saveSettings = saveLater(() => this.saveData(this.settings));
+
+	override async onload(): Promise<void> {
+		this.settings = cleanSettings(await this.loadData());
 		setLanguage(this.settings.language);
+		this.register(() => void this.saveSettings.flush());
 		this.registerView(VIEW_TYPE, (leaf) => new XMindView(leaf, this));
+		// open maps keep their last edits when the plugin is turned off or updated
+		this.register(() => void this.saveAll());
 		try {
 			this.registerExtensions(["xmind"], VIEW_TYPE);
 		} catch (e) {
@@ -113,29 +123,49 @@ export default class XMindStudioPlugin extends Plugin {
 		// the autosave delay may not have passed yet
 		this.registerEvent(
 			this.app.workspace.on("quit", (tasks) => {
-				for (const v of this.xmindViews()) tasks.add(() => v.saveNow());
+				tasks.add(() => this.saveSettings.flush());
+				for (const v of this.xmindViews()) tasks.add(() => v.saveNow(true));
 			}),
 		);
-		this.registerDomEvent(activeDocument, "visibilitychange", (e) => {
+		const doc = this.app.workspace.containerEl.ownerDocument;
+		this.registerDomEvent(doc, "visibilitychange", () => {
 			// phones may end an app in the background without telling it
-			if ((e.target as Document).visibilityState === "hidden") for (const v of this.xmindViews()) void v.saveNow();
+			if (doc.visibilityState === "hidden") void this.saveAll();
 		});
 
 		this.registerEmbeds();
 	}
 
-	onunload(): void {
-		const reg = (this.app as unknown as { embedRegistry?: EmbedRegistry }).embedRegistry;
-		reg?.unregisterExtension?.("xmind");
+	private async saveAll(): Promise<void> {
+		await Promise.all(this.xmindViews().map((v) => v.saveNow()));
 	}
 
-	async loadSettings(): Promise<void> {
-		this.settings = Object.assign({}, DEFAULT_SETTINGS, (await this.loadData()) as Partial<XMindStudioSettings> | null);
-		this.settings.exportOptions = Object.assign({}, DEFAULT_SETTINGS.exportOptions, this.settings.exportOptions);
+	/** data.json was changed by a sync service or by hand. */
+	override async onExternalSettingsChange(): Promise<void> {
+		this.applySettings(cleanSettings(await this.loadData()));
 	}
 
-	async saveSettings(): Promise<void> {
-		await this.saveData(this.settings);
+	/** Changes settings, stores them and brings open maps in line. */
+	changeSettings(change: { [K in keyof XMindStudioSettings]?: unknown }): void {
+		this.applySettings(cleanSettings({ ...this.settings, ...change }));
+		this.saveSettings();
+	}
+
+	private applySettings(next: XMindStudioSettings): void {
+		const old = this.settings;
+		this.settings = next;
+		if (old.language !== next.language) {
+			setLanguage(next.language);
+			for (const v of this.xmindViews()) void v.rebuildEditor();
+			return;
+		}
+		const views = this.xmindViews().flatMap((v) => (v.editor?.wb ? [v.editor] : []));
+		for (const ed of views) {
+			if (old.showGrid !== next.showGrid) ed.applyGrid();
+			if (old.autoMaxWidth !== next.autoMaxWidth) ed.relayout(false);
+			// the panel shows these, and the shortcuts of the mouse mode
+			if (old.showGrid !== next.showGrid || old.showGuides !== next.showGuides || old.panMode !== next.panMode) ed.panel.refresh();
+		}
 	}
 
 	private xmindViews(): XMindView[] {
@@ -145,30 +175,6 @@ export default class XMindStudioPlugin extends Plugin {
 			.filter((v): v is XMindView => v instanceof XMindView);
 	}
 
-	async setLanguage(lang: string): Promise<void> {
-		this.settings.language = lang;
-		setLanguage(lang);
-		await this.saveSettings();
-		for (const v of this.xmindViews()) await v.rebuildEditor();
-	}
-
-	refreshGrid(): void {
-		for (const v of this.xmindViews()) {
-			v.editor?.applyGrid();
-			v.editor?.panel.refresh();
-		}
-	}
-
-	/** Lays open maps out again (after a setting that affects topic sizes changed). */
-	refreshLayouts(): void {
-		for (const v of this.xmindViews()) if (v.editor?.wb) v.editor.relayout(false);
-	}
-
-	/** Re-renders format panels (e.g. after the mouse mode changed, the shortcut list differs). */
-	refreshPanels(): void {
-		for (const v of this.xmindViews()) v.editor?.panel.refresh();
-	}
-
 	/* ---------------- embeds ---------------- */
 
 	private registerEmbeds(): void {
@@ -176,6 +182,8 @@ export default class XMindStudioPlugin extends Plugin {
 		if (reg?.registerExtension) {
 			try {
 				reg.registerExtension("xmind", (ctx, file, subpath) => new XMindEmbed(this, this.app, ctx.containerEl, file, subpath ?? ""));
+				// only what we registered ourselves: another plugin may have been first
+				this.register(() => reg.unregisterExtension("xmind"));
 				return;
 			} catch (e) {
 				console.warn("XMind Studio: embed registry unavailable", e);
@@ -185,7 +193,7 @@ export default class XMindStudioPlugin extends Plugin {
 		this.registerMarkdownPostProcessor((el, ctx) => {
 			el.querySelectorAll<HTMLElement>(".internal-embed").forEach((embedEl) => {
 				const src = embedEl.getAttribute("src") ?? "";
-				const [link, sub] = src.split("#");
+				const [link = "", sub] = src.split("#");
 				if (!/\.xmind$/i.test(link)) return;
 				const file = this.app.metadataCache.getFirstLinkpathDest(link, ctx.sourcePath);
 				if (!file) return;
@@ -211,9 +219,12 @@ export default class XMindStudioPlugin extends Plugin {
 
 	private uniquePath(folder: string, base: string, ext: string): string {
 		const dir = folder === "/" || folder === "" ? "" : `${folder}/`;
+		// "Plan" and "plan" are the same file on Windows and macOS
+		const parent = dir ? this.app.vault.getFolderByPath(normalizePath(folder)) : this.app.vault.getRoot();
+		const taken = new Set(parent?.children.map((c) => c.name.toLowerCase()));
+		const free = (path: string) => !this.app.vault.getAbstractFileByPath(path) && !taken.has(path.slice(path.lastIndexOf("/") + 1).toLowerCase());
 		let path = normalizePath(`${dir}${base}.${ext}`);
-		let i = 1;
-		while (this.app.vault.getAbstractFileByPath(path)) path = normalizePath(`${dir}${base} ${i++}.${ext}`);
+		for (let i = 1; !free(path); i++) path = normalizePath(`${dir}${base} ${i}.${ext}`);
 		return path;
 	}
 
@@ -222,20 +233,30 @@ export default class XMindStudioPlugin extends Plugin {
 		if (!this.app.vault.getAbstractFileByPath(folder)) await this.app.vault.createFolder(folder);
 	}
 
-	async createMindMap(folder?: TFolder, rootTitle?: string, children?: ReturnType<typeof outlineToTopics>, baseName?: string, rootNotes?: XNotes): Promise<TFile> {
+	/** Creates a map and opens it. Null when it cannot be written (the reason is shown). */
+	async createMindMap(folder?: TFolder, rootTitle?: string, children?: ReturnType<typeof outlineToTopics>, baseName?: string, rootNotes?: XNotes): Promise<TFile | null> {
+		try {
+			const file = await this.writeMindMap(folder, rootTitle, children, baseName, rootNotes);
+			await this.app.workspace.getLeaf(false).openFile(file);
+			return file;
+		} catch (e) {
+			console.error("XMind Studio: the mind map could not be created", e);
+			new Notice(`${t().saveFailed}: ${errorText(e)}`);
+			return null;
+		}
+	}
+
+	private async writeMindMap(folder?: TFolder, rootTitle?: string, children?: ReturnType<typeof outlineToTopics>, baseName?: string, rootNotes?: XNotes): Promise<TFile> {
 		const dir = this.targetFolder(folder);
 		await this.ensureFolder(dir);
-		const wb = createWorkbook(rootTitle ?? t().centralTopic, `${t().sheet} 1`);
-		const sheet = wb.sheets[0];
+		const sheet = createSheet(rootTitle ?? t().centralTopic, `${t().sheet} 1`);
 		sheet.theme = buildXMindTheme(this.settings.defaultTheme);
 		sheet.rootTopic.structureClass = this.settings.defaultStructure;
 		if (rootNotes) sheet.rootTopic.notes = rootNotes;
 		if (children) sheet.rootTopic.children = children.length ? { attached: children } : undefined;
 		else peekChildren(sheet.rootTopic, "attached").forEach((c, i) => (c.title = `${t().mainTopic} ${i + 1}`));
 		const path = this.uniquePath(dir, baseName ?? t().newMindMap, "xmind");
-		const file = await this.app.vault.createBinary(path, writeWorkbook(wb, { pluginVersion: this.manifest.version }));
-		await this.app.workspace.getLeaf(false).openFile(file);
-		return file;
+		return this.app.vault.createBinary(path, writeWorkbook(newWorkbook([sheet]), { pluginVersion: this.manifest.version }));
 	}
 
 	async convertNote(file: TFile, text: string): Promise<void> {
@@ -251,10 +272,11 @@ export default class XMindStudioPlugin extends Plugin {
 		}
 		let rootTitle = file.basename;
 		let rootNotes: XNotes | undefined;
-		if (topics.length === 1) {
-			rootTitle = topics[0].title ?? rootTitle;
-			rootNotes = topics[0].notes;
-			topics = peekChildren(topics[0], "attached");
+		const [top, ...others] = topics;
+		if (top && !others.length) {
+			rootTitle = top.title ?? rootTitle;
+			rootNotes = top.notes;
+			topics = peekChildren(top, "attached");
 		}
 		if (!topics.length) topics = [newTopic(t().mainTopic)];
 		await this.createMindMap(file.parent ?? undefined, rootTitle, topics, file.basename, rootNotes);
@@ -280,8 +302,9 @@ export default class XMindStudioPlugin extends Plugin {
 			let path = f.path;
 			const existing = this.app.vault.getAbstractFileByPath(path);
 			if (existing instanceof TFile && policy === "replace") {
-				if (typeof f.data === "string") await this.app.vault.modify(existing, f.data);
-				else await this.app.vault.modifyBinary(existing, toArrayBuffer(f.data));
+				const { data } = f;
+				if (typeof data === "string") await this.app.vault.process(existing, () => data);
+				else await this.app.vault.modifyBinary(existing, toArrayBuffer(data));
 			} else {
 				if (existing) {
 					const dot = f.name.lastIndexOf(".");
@@ -340,20 +363,20 @@ export default class XMindStudioPlugin extends Plugin {
 	}
 
 	/** Copies [[map.xmind#^id|Title]]: clicking it in a note opens the map at that topic. */
-	copyTopicLink(file: TFile | null, topicId: string, title: string): void {
+	copyTopicLink(file: TFile | null, topicId: string, title: string, near: HTMLElement): void {
 		if (!file) return;
 		const alias = title.replace(/[\s|[\]]+/g, " ").trim() || file.basename;
 		// for files other than notes Obsidian returns an embed ("!…")
 		const link = this.app.fileManager.generateMarkdownLink(file, "", `#^${topicId}`, alias).replace(/^!/, "");
-		void navigator.clipboard.writeText(link).then(() => new Notice(t().copied));
+		void writeClipboard(near, link).then((ok) => ok && new Notice(t().copied));
 	}
 
 	/** Resolves a topic link to a vault file path when it points into this vault. */
 	vaultPathOf(href: string, sourcePath: string): string | null {
 		const h = href.trim();
-		const wiki = /^\[\[([^\]|#]+)(#[^\]|]*)?(\|[^\]]*)?\]\]$/.exec(h);
+		const [, wiki] = WIKI_LINK.exec(h) ?? [];
 		let target: string | null = null;
-		if (wiki) target = wiki[1];
+		if (wiki) target = wiki;
 		else if (h.startsWith("obsidian://open")) {
 			try {
 				const url = new URL(h);
@@ -419,9 +442,9 @@ export default class XMindStudioPlugin extends Plugin {
 			new Notice(fmtT(t().linkBlocked, { scheme: scheme[0] }));
 			return;
 		}
-		const wiki = /^\[\[([^\]|#]+)(#[^\]|]*)?(\|[^\]]*)?\]\]$/.exec(h);
-		if (wiki) {
-			void this.app.workspace.openLinkText(wiki[1] + (wiki[2] ?? ""), sourcePath, false);
+		const [, note, place = ""] = WIKI_LINK.exec(h) ?? [];
+		if (note) {
+			void this.app.workspace.openLinkText(note + place, sourcePath, false);
 			return;
 		}
 		if (h.startsWith("obsidian://open")) {
@@ -443,8 +466,4 @@ export default class XMindStudioPlugin extends Plugin {
 		}
 		void this.app.workspace.openLinkText(h, sourcePath, false);
 	}
-}
-
-function toArrayBuffer(u: Uint8Array): ArrayBuffer {
-	return u.buffer.slice(u.byteOffset, u.byteOffset + u.byteLength) as ArrayBuffer;
 }

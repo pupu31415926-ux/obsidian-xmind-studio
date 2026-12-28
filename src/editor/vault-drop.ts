@@ -1,7 +1,9 @@
 import { Notice } from "obsidian";
-import { childList, newTopic } from "../model/tree";
+import type { XTopic } from "../model/types";
+import { childList, newTopic, peekChildren } from "../model/tree";
+import { insertAttached } from "./ops";
 import { t } from "../i18n";
-import { asElement, cssEscape } from "./util";
+import { asElement } from "./util";
 import type { MindMapEditor, VaultDropItem } from "./editor";
 
 /**
@@ -12,19 +14,21 @@ import type { MindMapEditor, VaultDropItem } from "./editor";
  * Image files from the computer keep working as before.
  */
 
-let dropTarget: string | null = null;
+/** The topic under the files being dragged, for each open map. */
+const dropTargets = new WeakMap<MindMapEditor, Element>();
 
-function markTarget(ed: MindMapEditor, id: string | null): void {
-	if (dropTarget === id) return;
-	if (dropTarget) ed.content.querySelector(`.xs-topic[data-id="${cssEscape(dropTarget)}"]`)?.removeClass("is-drop-target");
-	dropTarget = id;
-	if (id) ed.content.querySelector(`.xs-topic[data-id="${cssEscape(id)}"]`)?.addClass("is-drop-target");
+function markTarget(ed: MindMapEditor, el: Element | null): void {
+	const old = dropTargets.get(ed);
+	if (old === el) return;
+	old?.removeClass("is-drop-target");
+	if (el) dropTargets.set(ed, el);
+	else dropTargets.delete(ed);
+	el?.addClass("is-drop-target");
 }
 
 export function onDragOver(ed: MindMapEditor, e: DragEvent): void {
 	e.preventDefault();
-	const topicEl = asElement(e.target)?.closest(".xs-topic") ?? null;
-	markTarget(ed, topicEl?.getAttribute("data-id") ?? null);
+	markTarget(ed, asElement(e.target)?.closest(".xs-topic") ?? null);
 	if (e.dataTransfer) e.dataTransfer.dropEffect = e.dataTransfer.files.length ? "copy" : "link";
 }
 
@@ -40,11 +44,12 @@ export async function onDrop(ed: MindMapEditor, e: DragEvent): Promise<void> {
 	const p = ed.toMap(e.clientX, e.clientY);
 	// files from the computer
 	const osFiles = Array.from(e.dataTransfer?.files ?? []).filter((f) => f.type.startsWith("image/"));
-	if (osFiles.length) {
+	const [first, ...more] = osFiles;
+	if (first) {
 		e.preventDefault();
 		const id = topicId ?? ed.primary();
-		if (!id) return;
-		await ed.insertImageBytes(id, new Uint8Array(await osFiles[0].arrayBuffer()), osFiles[0].name);
+		if (id && !more.length) await ed.insertImageBytes(id, new Uint8Array(await first.arrayBuffer()), first.name);
+		else await dropPictures(ed, topicId, p, osFiles);
 		return;
 	}
 	e.preventDefault();
@@ -58,6 +63,28 @@ export async function onDrop(ed: MindMapEditor, e: DragEvent): Promise<void> {
 	ed.focus();
 	if (topicId) dropOnTopic(ed, topicId, items);
 	else dropOnBlank(ed, p, items);
+}
+
+/** Several pictures at once, or one on empty space: a topic for each. */
+async function dropPictures(ed: MindMapEditor, topicId: string | null, p: { x: number; y: number }, files: File[]): Promise<void> {
+	const topics: XTopic[] = [];
+	for (const f of files) topics.push(newTopic(f.name.replace(/\.[^.]*$/, ""), { image: await ed.addPicture(new Uint8Array(await f.arrayBuffer()), f.name) }));
+	ed.mutate(() => {
+		const parent = topicId ? ed.index().topic(topicId) : undefined;
+		let { y } = p;
+		for (const topic of topics) {
+			if (parent) {
+				insertAttached(parent, peekChildren(parent, "attached").length, topic);
+				continue;
+			}
+			topic.position = { x: Math.round(p.x), y: Math.round(y) };
+			childList(ed.sheet.rootTopic, "detached").push(topic);
+			y += (topic.image?.height ?? 0) + 60;
+		}
+	});
+	ed.sel = new Set(topics.map((x) => x.id));
+	ed.paintSelection();
+	ed.panel.refresh();
 }
 
 function dropOnTopic(ed: MindMapEditor, topicId: string, items: VaultDropItem[]): void {

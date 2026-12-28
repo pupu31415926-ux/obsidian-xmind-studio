@@ -30,13 +30,19 @@ export async function svgToPng(svg: SVGSVGElement, scale = 2): Promise<Uint8Arra
 		img.src = url;
 	});
 	const canvas = createEl("canvas");
-	canvas.width = Math.max(1, Math.round(w * s));
-	canvas.height = Math.max(1, Math.round(h * s));
-	const c = canvas.getContext("2d") as CanvasRenderingContext2D;
-	c.drawImage(img, 0, 0, canvas.width, canvas.height);
-	const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
-	if (!blob) throw new Error("PNG encoding failed");
-	return new Uint8Array(await blob.arrayBuffer());
+	try {
+		canvas.width = Math.max(1, Math.round(w * s));
+		canvas.height = Math.max(1, Math.round(h * s));
+		const c = canvas.getContext("2d");
+		if (!c) throw new Error("Canvas 2D is not available");
+		c.drawImage(img, 0, 0, canvas.width, canvas.height);
+		const blob = await new Promise<Blob | null>((resolve) => canvas.toBlob(resolve, "image/png"));
+		if (!blob) throw new Error("PNG encoding failed");
+		return new Uint8Array(await blob.arrayBuffer());
+	} finally {
+		// a large export holds a quarter of a gigabyte
+		canvas.width = canvas.height = 0;
+	}
 }
 
 export function bytesToDataUrl(bytes: Uint8Array, mime: string): string {

@@ -1,16 +1,23 @@
 import { setIcon } from "obsidian";
 import { childList, newTopic, peekChildren } from "../model/tree";
 import { t } from "../i18n";
-import { insertAttached, pruneRelationships, removeTopic } from "./ops";
+import { insertAttached, removeTopic } from "./ops";
 import { asElement, cssEscape } from "./util";
 import type { XTopic } from "../model/types";
 import type { MindMapEditor } from "./editor";
 
 interface Row {
-	id: string;
+	readonly id: string;
+	readonly el: HTMLElement;
+	readonly fold: HTMLElement;
+	readonly bullet: HTMLElement;
+	readonly text: HTMLElement;
+	readonly meta: HTMLElement;
 	depth: number;
-	el: HTMLElement;
-	text: HTMLElement;
+	/** What the parts of the row were drawn from. */
+	title: string;
+	foldState: string;
+	metaState: string;
 }
 
 /**
@@ -22,7 +29,8 @@ export class OutlineView {
 	readonly el: HTMLElement;
 	private list: HTMLElement;
 	private rows: Row[] = [];
-	private sig = "";
+	/** Heading above the floating topics. */
+	private sectionEl: HTMLElement | null = null;
 	active = false;
 
 	constructor(private ed: MindMapEditor) {
@@ -58,13 +66,17 @@ export class OutlineView {
 			this.render();
 			this.focusRow(this.ed.primary() ?? this.ed.sheet.rootTopic.id);
 		} else {
-			this.list.empty();
-			this.rows = [];
-			this.sig = "";
+			this.clear();
 			const id = this.ed.primary();
 			if (id) this.ed.ensureVisible(id);
 			this.ed.focus();
 		}
+	}
+
+	private clear(): void {
+		this.list.empty();
+		this.rows = [];
+		this.sectionEl = null;
 	}
 
 	/** Re-renders after the map changed, keeping focus and caret where they were. */
@@ -72,65 +84,90 @@ export class OutlineView {
 		if (!this.active) return;
 		const doc = this.el.ownerDocument;
 		const focused = this.rowOf(doc.activeElement);
-		let caret: number | null = null;
-		if (focused) caret = caretOffset(focused.text);
+		const caret = focused ? caretOffset(focused.text) : null;
 		this.render();
-		if (focused) this.focusRow(focused.id, caret);
+		// a row that stayed where it was still has the focus
+		if (focused && doc.activeElement !== focused.text) this.focusRow(focused.id, caret);
 	}
 
+	/** Brings the list in line with the map. Rows are kept, moved and updated; only new topics get new ones. */
 	private render(): void {
-		const sheet = this.ed.sheet;
-		const root = sheet.rootTopic;
-		const plan: { topic: XTopic; depth: number; isRoot: boolean; section?: boolean }[] = [{ topic: root, depth: 0, isRoot: true }];
-		const walkAttached = (topic: XTopic, depth: number) => {
-			if (topic.branch === "folded" && topic.id !== root.id) return;
-			for (const c of peekChildren(topic, "attached")) {
-				plan.push({ topic: c, depth, isRoot: false });
-				walkAttached(c, depth + 1);
-			}
+		const root = this.ed.sheet.rootTopic;
+		const old = new Map(this.rows.map((r) => [r.id, r]));
+		const rows: Row[] = [];
+		let cursor = this.list.firstElementChild;
+		const place = (el: HTMLElement) => {
+			if (el === cursor) cursor = el.nextElementSibling;
+			else this.list.insertBefore(el, cursor);
 		};
-		walkAttached(root, 1);
-		peekChildren(root, "detached").forEach((f, i) => {
-			plan.push({ topic: f, depth: 1, isRoot: false, section: i === 0 });
-			walkAttached(f, 2);
-		});
-		// nothing visible changed (e.g. only the focused row's text was committed): keep the DOM,
-		// so focus and caret are not disturbed
-		const sig = plan
-			.map((p) => [p.topic.id, p.depth, p.topic.title ?? "", p.topic.branch ?? "", peekChildren(p.topic, "attached").length, !!p.topic.notes, !!p.topic.href, !!p.section].join("\u0001"))
-			.join("\u0002");
-		if (sig === this.sig && this.rows.length) return;
-		this.sig = sig;
-		this.list.empty();
-		this.rows = [];
-		for (const p of plan) {
-			if (p.section) this.list.createDiv({ cls: "xs-outline-section", text: t().floatingTopics });
-			this.addRow(p.topic, p.depth, p.isRoot);
+		const plan: { topic: XTopic; depth: number }[] = [];
+		const visit = (topic: XTopic, depth: number) => {
+			plan.push({ topic, depth });
+			if (topic.branch === "folded" && topic !== root) return;
+			for (const c of peekChildren(topic, "attached")) visit(c, depth + 1);
+		};
+		visit(root, 0);
+		const firstFloating = plan.length;
+		for (const f of peekChildren(root, "detached")) visit(f, 1);
+		// rows of topics that are gone (or hidden) first, so the others need not move
+		const shown = new Set(plan.map((p) => p.topic.id));
+		for (const [id, row] of old) if (!shown.has(id)) row.el.remove();
+		if (plan.length === firstFloating) {
+			this.sectionEl?.remove();
+			this.sectionEl = null;
 		}
+		cursor = this.list.firstElementChild;
+		plan.forEach(({ topic, depth }, i) => {
+			if (i === firstFloating) place((this.sectionEl ??= this.list.createDiv({ cls: "xs-outline-section", text: t().floatingTopics })));
+			const row = old.get(topic.id) ?? this.createRow(topic.id, topic === root);
+			this.updateRow(row, topic, depth, topic === root);
+			place(row.el);
+			rows.push(row);
+		});
+		this.rows = rows;
 	}
 
-	private addRow(topic: XTopic, depth: number, isRoot: boolean): void {
-		const el = this.list.createDiv({ cls: "xs-outline-row" + (isRoot ? " is-root" : ""), attr: { "data-id": topic.id } });
-		el.setCssProps({ "--xs-depth": String(depth) });
-		const kids = peekChildren(topic, "attached").length;
+	private createRow(id: string, isRoot: boolean): Row {
+		const el = createDiv({ cls: "xs-outline-row" + (isRoot ? " is-root" : ""), attr: { "data-id": id } });
 		const fold = el.createDiv({ cls: "xs-outline-fold" });
-		if (kids && !isRoot) {
-			setIcon(fold, topic.branch === "folded" ? "chevron-right" : "chevron-down");
-			fold.addClass("clickable-icon");
-			fold.setAttr("aria-label", topic.branch === "folded" ? t().unfold : t().fold);
-			fold.addEventListener("click", () => this.toggleFold(topic.id));
+		fold.addEventListener("click", () => {
+			if (fold.hasClass("clickable-icon")) this.toggleFold(id);
+		});
+		const bullet = el.createDiv({ cls: "xs-outline-bullet" });
+		const text = el.createDiv({ cls: "xs-outline-text", attr: { contenteditable: plainTextOnly() ? "plaintext-only" : "true", spellcheck: "true" } });
+		const meta = el.createDiv({ cls: "xs-outline-meta" });
+		return { id, el, fold, bullet, text, meta, depth: -1, title: "", foldState: "", metaState: "" };
+	}
+
+	private updateRow(row: Row, topic: XTopic, depth: number, isRoot: boolean): void {
+		if (row.depth !== depth) {
+			row.depth = depth;
+			row.el.setCssProps({ "--xs-depth": String(depth) });
 		}
-		el.createDiv({ cls: "xs-outline-bullet" + (topic.branch === "folded" && kids ? " is-folded" : "") });
-		const text = el.createDiv({ cls: "xs-outline-text", attr: { contenteditable: "plaintext-only", spellcheck: "true" } });
-		// engines without plaintext-only fall back to a normal editable element
-		if (!text.isContentEditable) text.setAttr("contenteditable", "true");
-		text.setText(topic.title ?? "");
-		if (topic.href || topic.notes) {
-			const meta = el.createDiv({ cls: "xs-outline-meta" });
-			if (topic.notes) setIcon(meta.createSpan(), "sticky-note");
-			if (topic.href) setIcon(meta.createSpan(), "link");
+		const title = topic.title ?? "";
+		if (row.title !== title) {
+			row.title = title;
+			// text that was just typed here is there already; writing it again would move the caret
+			if (rowText(row) !== title) row.text.setText(title);
 		}
-		this.rows.push({ id: topic.id, depth, el, text });
+		const foldState = isRoot || !peekChildren(topic, "attached").length ? "" : topic.branch === "folded" ? "folded" : "open";
+		if (row.foldState !== foldState) {
+			row.foldState = foldState;
+			row.fold.empty();
+			row.fold.toggleClass("clickable-icon", !!foldState);
+			row.bullet.toggleClass("is-folded", foldState === "folded");
+			if (foldState) {
+				setIcon(row.fold, foldState === "folded" ? "chevron-right" : "chevron-down");
+				row.fold.setAttr("aria-label", foldState === "folded" ? t().unfold : t().fold);
+			} else row.fold.removeAttribute("aria-label");
+		}
+		const metaState = `${topic.notes ? "note" : ""} ${topic.href ? "link" : ""}`;
+		if (row.metaState !== metaState) {
+			row.metaState = metaState;
+			row.meta.empty();
+			if (topic.notes) setIcon(row.meta.createSpan(), "sticky-note");
+			if (topic.href) setIcon(row.meta.createSpan(), "link");
+		}
 	}
 
 	private rowOf(target: EventTarget | Element | null): Row | null {
@@ -164,7 +201,7 @@ export class OutlineView {
 	private commit(row: Row): void {
 		const topic = this.ed.index().topic(row.id);
 		if (!topic) return;
-		const value = (row.text.innerText ?? row.text.textContent ?? "").replace(/\n$/, "");
+		const value = rowText(row);
 		if (value === (topic.title ?? "")) return;
 		this.ed.mutate(() => {
 			const t0 = this.ed.index().topic(row.id);
@@ -238,10 +275,7 @@ export class OutlineView {
 		if (key === "Backspace" && !isRoot && row.text.textContent === "" && !peekChildren(ref.topic, "attached").length) {
 			stop();
 			const prev = this.neighbour(row.id, -1);
-			this.ed.mutate(() => {
-				removeTopic(this.ed.sheet, row.id);
-				pruneRelationships(this.ed.sheet);
-			});
+			this.ed.mutate(() => void removeTopic(this.ed.sheet, row.id));
 			if (prev) this.focusRow(prev);
 			return;
 		}
@@ -291,6 +325,7 @@ export class OutlineView {
 			const r = this.ed.index().get(id);
 			if (!r?.parent) return;
 			const newParent = peekChildren(r.parent, "attached")[r.index - 1];
+			if (!newParent) return;
 			removeTopic(this.ed.sheet, id);
 			delete newParent.branch;
 			insertAttached(newParent, peekChildren(newParent, "attached").length, r.topic);
@@ -337,6 +372,23 @@ export class OutlineView {
 	rowText(id: string): HTMLElement | null {
 		return this.list.querySelector(`.xs-outline-row[data-id="${cssEscape(id)}"] .xs-outline-text`);
 	}
+}
+
+let plainText: boolean | null = null;
+
+/** Whether pasted text loses its formatting by itself; other engines get an ordinary editable element. */
+function plainTextOnly(): boolean {
+	if (plainText === null) {
+		const el = createDiv();
+		el.setAttr("contenteditable", "plaintext-only");
+		plainText = el.contentEditable === "plaintext-only";
+	}
+	return plainText;
+}
+
+/** The text of a row as typed, with its line breaks. */
+function rowText(row: Row): string {
+	return (row.text.innerText ?? row.text.textContent ?? "").replace(/\n$/, "");
 }
 
 function caretOffset(el: HTMLElement | null): number | null {

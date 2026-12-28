@@ -48,7 +48,7 @@ async def main():
         await eq("ordinary links still open", "[opened, pl.log.links]", [["https://x.org", "mailto:a@b.c"], ["Spec#Part"]])
 
         await J("Object.defineProperty(navigator,'clipboard',{configurable:true,value:{writeText:async(t)=>{window.copied=t}}});0")
-        await J("pl.plugin.copyTopicLink(pl.files.get('map.xmind'),'abc','My | [topic]')")
+        await J("pl.plugin.copyTopicLink(pl.files.get('map.xmind'),'abc','My | [topic]',document.body)")
         await eq("link to a topic", "copied", "[[map.xmind#^abc|My topic]]")
 
         await J("(async()=>{window.saved=[];await pl.log.quit({add:(f)=>saved.push(f)})})()")

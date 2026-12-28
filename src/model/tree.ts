@@ -91,30 +91,65 @@ export class TopicIndex {
 	}
 }
 
-/** Deep clone a topic giving every topic (and boundary/summary) a fresh id. */
-export function cloneWithNewIds(t: XTopic): XTopic {
-	const copy = JSON.parse(JSON.stringify(t)) as XTopic;
-	const idMap = new Map<string, string>();
-	walk(copy, (x) => {
-		const nid = newId();
-		idMap.set(x.id, nid);
-		x.id = nid;
+/** Every topic below and including t, also in groups of children this plugin does not know. */
+export function walkAll(t: XTopic, fn: (t: XTopic) => void): void {
+	fn(t);
+	for (const list of Object.values(t.children ?? {})) list?.forEach((c) => walkAll(c, fn));
+}
+
+function deepCopy<T>(x: T): T {
+	return JSON.parse(JSON.stringify(x)) as T;
+}
+
+/** Gives topics, boundaries and summaries fresh ids. What refers to one of them from inside the copy follows. */
+function renewIds(topics: XTopic[]): (old: string) => string {
+	const ids = new Map<string, string>();
+	const renew = (x: { id: string }) => {
+		const id = newId();
+		ids.set(x.id, id);
+		x.id = id;
+	};
+	const each = (fn: (t: XTopic) => void) => topics.forEach((t) => walkAll(t, fn));
+	each((x) => {
+		renew(x);
+		x.boundaries?.forEach(renew);
+		x.summaries?.forEach(renew);
 	});
-	walk(copy, (x) => {
-		x.boundaries?.forEach((b) => (b.id = newId()));
-		x.summaries?.forEach((s) => {
-			s.id = newId();
-			s.topicId = idMap.get(s.topicId) ?? s.topicId;
-		});
+	const now = (old: string) => ids.get(old) ?? old;
+	each((x) => {
+		for (const s of x.summaries ?? []) s.topicId = now(s.topicId);
+		if (x.href?.startsWith(TOPIC_LINK)) x.href = TOPIC_LINK + now(x.href.slice(TOPIC_LINK.length));
 	});
+	return now;
+}
+
+/** Start of a link to another topic of the same file; the topic's id follows. */
+export const TOPIC_LINK = "xmind:#";
+
+/** Copies of topics with ids of their own; links between the copied topics lead to the copies. */
+export function cloneTopics(topics: XTopic[]): XTopic[] {
+	const copies = deepCopy(topics);
+	renewIds(copies);
+	return copies;
+}
+
+export function cloneSheet(sheet: XSheet): XSheet {
+	const copy = deepCopy(sheet);
+	const now = renewIds([copy.rootTopic]);
+	copy.id = newId();
+	for (const r of copy.relationships ?? []) {
+		r.id = newId();
+		r.end1Id = now(r.end1Id);
+		r.end2Id = now(r.end2Id);
+	}
 	return copy;
 }
 
 export function parseRange(range: string): [number, number] | null {
-	const m = /^\s*\((\d+)\s*,\s*(\d+)\)\s*$/.exec(range);
-	if (!m) return null;
-	const a = parseInt(m[1], 10);
-	const b = parseInt(m[2], 10);
+	const [, from, to] = /^\s*\((\d+)\s*,\s*(\d+)\)\s*$/.exec(range) ?? [];
+	if (from === undefined || to === undefined) return null;
+	const a = parseInt(from, 10);
+	const b = parseInt(to, 10);
 	return [Math.min(a, b), Math.max(a, b)];
 }
 
@@ -149,9 +184,9 @@ export function resolveSubpath(sheets: XSheet[], subpath: string): { sheet: numb
 	const id = want.startsWith("^") ? want.slice(1) : null;
 	const byId = id === null ? -1 : sheets.findIndex((s) => s.id === id);
 	if (byId >= 0) return { sheet: byId };
-	for (let i = 0; i < sheets.length; i++) {
+	for (const [i, s] of sheets.entries()) {
 		let found: string | undefined;
-		walk(sheets[i].rootTopic, (t) => {
+		walk(s.rootTopic, (t) => {
 			if (found === undefined && (id !== null ? t.id === id : (t.title ?? "").trim() === want)) found = t.id;
 		});
 		if (found !== undefined) return { sheet: i, topicId: found };
@@ -159,10 +194,13 @@ export function resolveSubpath(sheets: XSheet[], subpath: string): { sheet: numb
 	return null;
 }
 
-export function countDescendants(t: XTopic): number {
+/** Number of topics below t, without those in the given groups of its own children. */
+export function countDescendants(t: XTopic, except: ChildKind[] = []): number {
 	let n = 0;
-	walk(t, (x) => {
+	walk(t, (x, parent, kind) => {
+		if (parent === t && kind !== "root" && except.includes(kind)) return false;
 		if (x !== t) n++;
+		return undefined;
 	});
 	return n;
 }

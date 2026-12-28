@@ -47,6 +47,7 @@ export interface MindTheme {
 	sub: TopicStyle;
 	floating: TopicStyle;
 	summary: TopicStyle;
+	callout: TopicStyle;
 	boundary: { stroke: string; fill: string; width: number; dash: boolean; titleColor: string };
 	relationship: { color: string; width: number; dash: boolean; textColor: string };
 }
@@ -93,18 +94,20 @@ interface ThemeSpec {
 	relationship?: Partial<MindTheme["relationship"]>;
 }
 
+const CLASSIC: ThemeSpec = {
+	id: "classic",
+	en: "Classic",
+	zh: "经典",
+	bg: "#FFFFFF",
+	colors: ["#3D7EF6", "#F28B2F", "#2FB67C", "#E9548E", "#8E62E8", "#E9B92F", "#1FB5C9", "#E8543F"],
+	taper: true,
+	central: { fill: "#1F2A44", textColor: "#FFFFFF", fontSize: 26, fontWeight: "bold", padX: 28, padY: 15 },
+	main: { fill: "branch-light", textColor: "#1F2A44", fontSize: 17, fontWeight: "600", padX: 16, padY: 9 },
+	sub: { shape: "underline", textColor: "#2E3440", fontSize: 14, padX: 6, padY: 5 },
+};
+
 const SPECS: ThemeSpec[] = [
-	{
-		id: "classic",
-		en: "Classic",
-		zh: "经典",
-		bg: "#FFFFFF",
-		colors: ["#3D7EF6", "#F28B2F", "#2FB67C", "#E9548E", "#8E62E8", "#E9B92F", "#1FB5C9", "#E8543F"],
-		taper: true,
-		central: { fill: "#1F2A44", textColor: "#FFFFFF", fontSize: 26, fontWeight: "bold", padX: 28, padY: 15 },
-		main: { fill: "branch-light", textColor: "#1F2A44", fontSize: 17, fontWeight: "600", padX: 16, padY: 9 },
-		sub: { shape: "underline", textColor: "#2E3440", fontSize: 14, padX: 6, padY: 5 },
-	},
+	CLASSIC,
 	{
 		id: "rainbow",
 		en: "Rainbow",
@@ -215,12 +218,15 @@ function buildTheme(s: ThemeSpec): MindTheme {
 		sub,
 		floating: topic({ ...s.main, fill: s.main.fill === "branch" || s.main.fill === "branch-light" ? s.main.fill : "branch-light", shape: s.main.shape === "underline" ? "roundedRect" : s.main.shape ?? "roundedRect" }),
 		summary: topic({ ...s.main, fontSize: 15 }),
+		callout: topic({ fill: "branch-light", textColor: "auto", fontSize: 13, padX: 10, padY: 6 }),
 		boundary: { stroke: "#8C9AB3", fill: "rgba(140,154,179,0.08)", width: 1.5, dash: true, titleColor: "#FFFFFF", ...s.boundary },
 		relationship: { color: "#7A869A", width: 1.6, dash: true, textColor: "#3A4253", ...s.relationship },
 	};
 }
 
-export const THEMES: MindTheme[] = SPECS.map(buildTheme);
+export const THEMES: readonly MindTheme[] = SPECS.map(buildTheme);
+/** What maps without a theme look like, and what foreign themes are based on. */
+const BASE = buildTheme(CLASSIC);
 
 export function getTheme(id: string | undefined): MindTheme | undefined {
 	if (!id) return undefined;
@@ -295,6 +301,12 @@ function num(v: string | undefined): number | undefined {
 	return isNaN(n) ? undefined : n;
 }
 
+/** A size within what can be drawn. */
+function size(v: string | undefined, min: number, max: number): number | undefined {
+	const n = num(v);
+	return n === undefined ? undefined : Math.max(min, Math.min(max, n));
+}
+
 /** Applies XMind style properties on top of a computed style. */
 export function applyXMindProps(style: TopicStyle, props: StyleProps | undefined): void {
 	if (!props) return;
@@ -302,17 +314,17 @@ export function applyXMindProps(style: TopicStyle, props: StyleProps | undefined
 	if (p["svg:fill"]) style.fill = p["svg:fill"] === "inherited" ? style.fill : p["svg:fill"];
 	if (p["fo:color"]) style.textColor = p["fo:color"];
 	if (p["fo:font-family"]) style.fontFamily = p["fo:font-family"];
-	const fs = num(p["fo:font-size"]);
-	if (fs) style.fontSize = fs;
+	const fs = size(p["fo:font-size"], 0, 400);
+	if (fs) style.fontSize = Math.max(1, fs);
 	if (p["fo:font-weight"]) style.fontWeight = p["fo:font-weight"];
 	if (p["fo:font-style"]) style.fontStyle = p["fo:font-style"];
 	if (p["fo:text-decoration"]) style.textDecoration = p["fo:text-decoration"];
 	if (p["shape-class"]) style.shape = SHAPE_FROM_XMIND[lastSegment(p["shape-class"])] ?? style.shape;
 	if (p["border-line-color"]) style.borderColor = p["border-line-color"];
-	const bw = num(p["border-line-width"]);
+	const bw = size(p["border-line-width"], 0, 60);
 	if (bw !== undefined) style.borderWidth = bw;
 	if (p["line-color"]) style.lineColor = p["line-color"];
-	const lw = num(p["line-width"]);
+	const lw = size(p["line-width"], 0, 60);
 	if (lw !== undefined) style.lineWidth = lw;
 	if (p["line-class"]) style.lineClass = LINE_FROM_XMIND[lastSegment(p["line-class"])] ?? style.lineClass;
 	if (p["line-pattern"]) style.linePattern = p["line-pattern"];
@@ -342,7 +354,8 @@ const TOPIC_PARTS = ["centralTopic", "mainTopic", "subTopic", "floatingTopic", "
 /** Font of the whole map; "" when the theme has none (or different ones for different levels). */
 export function themeFont(x: XTheme | undefined): string {
 	const fonts = new Set(TOPIC_PARTS.filter((k) => x?.[k]).map((k) => x?.[k]?.properties?.["fo:font-family"] ?? ""));
-	return fonts.size === 1 ? [...fonts][0] : "";
+	const [font = ""] = fonts;
+	return fonts.size === 1 ? font : "";
 }
 
 export function setThemeFont(x: XTheme, font: string | null): void {
@@ -357,7 +370,7 @@ export function setThemeFont(x: XTheme, font: string | null): void {
 }
 
 export function buildXMindTheme(id: string): XTheme {
-	const t = getTheme(id) ?? THEMES[0];
+	const t = getTheme(id) ?? BASE;
 	return {
 		id: THEME_PREFIX + t.id,
 		title: t.name.en,
@@ -401,11 +414,10 @@ export function themeFromXMind(x: XTheme | undefined): MindTheme {
 		const font = themeFont(x);
 		if (background === own.background && !font) return own;
 		const styled = { ...own, background };
-		if (font) for (const role of ["central", "main", "sub", "floating", "summary"] as const) styled[role] = { ...own[role], fontFamily: font };
+		if (font) for (const role of ["central", "main", "sub", "floating", "summary", "callout"] as const) styled[role] = { ...own[role], fontFamily: font };
 		return styled;
 	}
-	const base = THEMES[0];
-	const t: MindTheme = JSON.parse(JSON.stringify(base)) as MindTheme;
+	const t: MindTheme = JSON.parse(JSON.stringify(BASE)) as MindTheme;
 	t.id = "custom";
 	t.name = { en: x?.title ?? "Custom", zh: x?.title ?? "自定义" };
 	if (!x) return t;
@@ -424,9 +436,10 @@ export function themeFromXMind(x: XTheme | undefined): MindTheme {
 	applyXMindProps(t.sub, x.subTopic?.properties);
 	applyXMindProps(t.floating, x.floatingTopic?.properties ?? x.mainTopic?.properties);
 	applyXMindProps(t.summary, x.summaryTopic?.properties ?? x.mainTopic?.properties);
+	applyXMindProps(t.callout, x.calloutTopic?.properties);
 	if (colors && colors !== "none") {
 		// multi-line colours win over a fixed line colour so branches keep their colours
-		for (const st of [t.main, t.sub, t.floating, t.summary]) st.lineColor = "branch";
+		for (const st of [t.main, t.sub, t.floating, t.summary, t.callout]) st.lineColor = "branch";
 	}
 	const bp = x.boundary?.properties;
 	if (bp?.["svg:fill"]) t.boundary.fill = bp["svg:fill"];
@@ -438,31 +451,27 @@ export function themeFromXMind(x: XTheme | undefined): MindTheme {
 
 /* ---------------- colour helpers ---------------- */
 
-export function parseColor(c: string): [number, number, number, number] | null {
+type Rgba = [r: number, g: number, b: number, a: number];
+
+/** #rgb, #rgba, #rrggbb, #rrggbbaa, rgb() and rgba(); null for anything else. */
+export function parseColor(c: string): Rgba | null {
 	c = c.trim();
-	let m = /^#([0-9a-f]{3,8})$/i.exec(c);
-	if (m) {
-		let h = m[1];
-		if (h.length === 3 || h.length === 4) h = h.split("").map((x) => x + x).join("");
-		const r = parseInt(h.slice(0, 2), 16);
-		const g = parseInt(h.slice(2, 4), 16);
-		const b = parseInt(h.slice(4, 6), 16);
-		const a = h.length === 8 ? parseInt(h.slice(6, 8), 16) / 255 : 1;
-		return [r, g, b, a];
+	const [, short] = /^#([0-9a-f]{3,4})$/i.exec(c) ?? [];
+	const [, hex = short?.replace(/./g, "$&$&")] = /^#([0-9a-f]{6}(?:[0-9a-f]{2})?)$/i.exec(c) ?? [];
+	if (hex) {
+		const byte = (i: number) => parseInt(hex.slice(i, i + 2), 16);
+		return [byte(0), byte(2), byte(4), hex.length === 8 ? byte(6) / 255 : 1];
 	}
-	m = /^rgba?\(([^)]+)\)$/i.exec(c);
-	if (m) {
-		const parts = m[1].split(",").map((x) => parseFloat(x));
-		return [parts[0], parts[1], parts[2], parts[3] ?? 1];
-	}
-	return null;
+	const [, list] = /^rgba?\(([^)]+)\)$/i.exec(c) ?? [];
+	const [r = NaN, g = NaN, b = NaN, a = 1] = list?.split(/[\s,/]+/).map(parseFloat) ?? [];
+	return [r, g, b, a].every((x) => x >= 0) ? [Math.min(255, r), Math.min(255, g), Math.min(255, b), Math.min(1, a)] : null;
 }
 
 export function mix(c: string, other: string, amount: number): string {
 	const a = parseColor(c);
 	const b = parseColor(other);
 	if (!a || !b) return c;
-	const r = (i: number) => Math.round(a[i] * (1 - amount) + b[i] * amount);
+	const r = (i: 0 | 1 | 2) => Math.round(a[i] * (1 - amount) + b[i] * amount);
 	return `#${[r(0), r(1), r(2)].map((v) => v.toString(16).padStart(2, "0")).join("")}`;
 }
 

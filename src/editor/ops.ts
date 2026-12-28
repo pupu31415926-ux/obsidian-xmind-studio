@@ -1,6 +1,7 @@
 import type { XSheet, XTopic } from "../model/types";
+import { extensionValue, setExtensionValue } from "../model/extensions";
 import { noteMarkdown, setNoteMarkdown } from "../model/notes";
-import { childList, cleanupChildren, formatRange, parseRange, peekChildren, TopicIndex, walk, newId, newTopic } from "../model/tree";
+import { childList, cleanupChildren, formatRange, parseRange, peekChildren, TopicIndex, walkAll, newId, newTopic } from "../model/tree";
 
 /** Shift boundary/summary ranges of parent after inserting (delta=+1) or removing (delta=-1) the attached child at index. */
 export function adjustRanges(parent: XTopic, index: number, delta: 1 | -1): void {
@@ -74,14 +75,23 @@ export function removeTopic(sheet: XSheet, id: string, idx = new TopicIndex(shee
 	return { parent, kind, index };
 }
 
-export function pruneRelationships(sheet: XSheet): void {
-	if (!sheet.relationships) return;
+/**
+ * Drops the relationships whose topic or boundary was removed by the last change; `before` is the
+ * sheet as JSON before it. An end that was unknown already stays: it may be something of XMind's
+ * that this plugin does not show.
+ */
+export function pruneRelationships(sheet: XSheet, before: string): void {
+	if (!sheet.relationships?.length) return;
 	const ids = new Set<string>();
-	walk(sheet.rootTopic, (t) => {
+	walkAll(sheet.rootTopic, (t) => {
 		ids.add(t.id);
+		for (const x of [...(t.boundaries ?? []), ...(t.summaries ?? [])]) ids.add(x.id);
 	});
-	sheet.relationships = sheet.relationships.filter((r) => ids.has(r.end1Id) && ids.has(r.end2Id));
-	if (!sheet.relationships.length) delete sheet.relationships;
+	const removed = (id: string) => !ids.has(id) && before.includes(`"id":${JSON.stringify(id)}`);
+	const kept = sheet.relationships.filter((r) => !removed(r.end1Id) && !removed(r.end2Id));
+	if (kept.length === sheet.relationships.length) return;
+	if (kept.length) sheet.relationships = kept;
+	else delete sheet.relationships;
 }
 
 export function addSummary(parent: XTopic, a: number, b: number, title: string): XTopic {
@@ -99,27 +109,15 @@ export function addBoundary(parent: XTopic, range: string): string {
 	return id;
 }
 
+/** Number of main topics on the right side of an unbalanced map, as XMind stores it. */
+const SIDES = "org.xmind.ui.map.unbalanced";
+
 export function setRightNumber(root: XTopic, n: number): void {
-	const provider = "org.xmind.ui.map.unbalanced";
-	if (!root.extensions) root.extensions = [];
-	let ext = root.extensions.find((e) => e.provider === provider);
-	if (!ext) {
-		ext = { provider, content: [] };
-		root.extensions.push(ext);
-	}
-	const content = (Array.isArray(ext.content) ? ext.content : []) as { name: string; content: string }[];
-	const item = content.find((c) => c.name === "right-number");
-	if (item) item.content = String(n);
-	else content.push({ name: "right-number", content: String(n) });
-	ext.content = content;
+	setExtensionValue(root, SIDES, "right-number", String(n));
 }
 
 export function getRightNumber(root: XTopic): number | null {
-	const ext = root.extensions?.find((e) => e.provider === "org.xmind.ui.map.unbalanced");
-	const content = ext?.content as { name: string; content: string }[] | undefined;
-	const v = content?.find((c) => c.name === "right-number")?.content;
-	if (v === undefined) return null;
-	const n = parseInt(v, 10);
+	const n = parseInt(extensionValue(root, SIDES, "right-number") ?? "", 10);
 	return isNaN(n) ? null : n;
 }
 
@@ -147,10 +145,10 @@ const WIKI_LINK = /^\[\[([^\]|]+)(?:\|([^\]]+))?\]\]$/;
 /** Topic titles are plain text: drops Markdown emphasis and turns a link into the topic's link. */
 export function parseTitle(md: string): { title: string; href?: string } {
 	const s = md.trim();
-	const wiki = WIKI_LINK.exec(s);
-	if (wiki) {
-		const last = wiki[1].slice(wiki[1].lastIndexOf("/") + 1);
-		return { title: (wiki[2] ?? last.replace(/#\^?/g, " › ")).trim(), href: `[[${wiki[1].trim()}]]` };
+	const [, target, alias] = WIKI_LINK.exec(s) ?? [];
+	if (target) {
+		const last = target.slice(target.lastIndexOf("/") + 1);
+		return { title: (alias ?? last.replace(/#\^?/g, " › ")).trim(), href: `[[${target.trim()}]]` };
 	}
 	if (/^https?:\/\/\S+$/.test(s)) return { title: s, href: s };
 	const links: string[] = [];
@@ -195,42 +193,36 @@ export function outlineToTopics(text: string): XTopic[] {
 		notes.set(last, list);
 		return true;
 	};
+	const indentOf = (l: string) => l.length - l.trimStart().length;
 	for (let i = 0; i < lines.length; i++) {
-		const raw = lines[i];
+		const raw = lines[i] ?? "";
 		if (!raw.trim()) continue;
-		const fence = /^\s*(```+|~~~+)/.exec(raw);
+		const [, fence] = /^\s*(```+|~~~+)/.exec(raw) ?? [];
 		if (fence && stack.length) {
-			const end = lines.findIndex((l, j) => j > i && l.trim().startsWith(fence[1]));
+			const end = lines.findIndex((l, j) => j > i && l.trim().startsWith(fence));
 			if (end > 0) {
-				const pad = raw.length - raw.trimStart().length;
-				for (; i <= end; i++) addNote(lines[i].slice(Math.min(pad, lines[i].length - lines[i].trimStart().length)));
-				i--;
+				for (const l of lines.slice(i, end + 1)) addNote(l.slice(Math.min(indentOf(raw), indentOf(l))));
+				i = end;
 				continue;
 			}
 		}
-		const quote = /^\s*>\s?(.*)$/.exec(raw) ?? /^\s*(\|.*\|)\s*$/.exec(raw);
-		if (quote && addNote(quote[1])) continue;
+		const [, quote] = /^\s*>\s?(.*)$/.exec(raw) ?? /^\s*(\|.*\|)\s*$/.exec(raw) ?? [];
+		if (quote !== undefined && addNote(quote)) continue;
 		// horizontal rules and empty bullets
 		if (/^\s*([-*_])(\s*\1){2,}\s*$/.test(raw) || /^\s*([-*+•]|\d+[.)])\s*$/.test(raw)) continue;
-		const heading = /^(#{1,6})\s+(.*)$/.exec(raw.trim());
-		let level: number;
-		let title: string;
-		if (heading) {
-			level = heading[1].length * 100 - 1000;
-			title = heading[2];
-		} else {
-			// a list marker needs a space after it: "3.14" and "-5" are text
-			const m = /^(\s*)(?:(?:[-*+•]|\d+[.)])\s+)?(.*)$/.exec(raw) as RegExpExecArray;
-			level = m[1].length;
-			title = m[2];
-		}
-		title = title.replace(/^\[[ xX]\]\s*/, "").trim();
+		const [, marks, heading] = /^(#{1,6})\s+(.*)$/.exec(raw.trim()) ?? [];
+		// a list marker needs a space after it: "3.14" and "-5" are text
+		const [, indent = "", item = ""] = /^(\s*)(?:(?:[-*+•]|\d+[.)])\s+)?(.*)$/.exec(raw) ?? [];
+		// headings are above everything else
+		const level = marks ? marks.length * 100 - 1000 : indent.length;
+		const title = (heading ?? item).replace(/^\[[ xX]\]\s*/, "").trim();
 		if (!title) continue;
 		const { title: plain, href } = parseTitle(title);
 		const topic = newTopic(plain || title);
 		if (href) topic.href = href;
-		while (stack.length && stack[stack.length - 1].level >= level) stack.pop();
-		if (stack.length) childList(stack[stack.length - 1].topic, "attached").push(topic);
+		while ((stack[stack.length - 1]?.level ?? -Infinity) >= level) stack.pop();
+		const above = stack[stack.length - 1];
+		if (above) childList(above.topic, "attached").push(topic);
 		else roots.push(topic);
 		stack.push({ level, topic });
 	}

@@ -86,8 +86,12 @@ export class FormatPanel {
 		if (v) this.refresh();
 	}
 
+	/** Puts a note that is still being typed into the map, without leaving its field. */
+	commitNote: () => void = () => undefined;
+
 	refresh(): void {
 		if (!this.visible || !this.ed.wb) return;
+		this.commitNote = () => undefined;
 		this.closePalette();
 		const el = this.el;
 		const scroll = el.scrollTop;
@@ -176,6 +180,11 @@ export class FormatPanel {
 	}
 
 	private popover: { el: HTMLElement; anchor: HTMLElement; cleanup: () => void } | null = null;
+
+	/** The map is being closed: the listeners an open popover has on the document would keep all of it in memory. */
+	close(): void {
+		this.closePalette();
+	}
 
 	private closePalette(): void {
 		this.popover?.cleanup();
@@ -332,7 +341,7 @@ export class FormatPanel {
 			list.createDiv({ cls: "xs-palette-title xs-font-group", text: title });
 			for (const f of fonts) addRow(f.label, f.family, f);
 		};
-		const used = [...new Set((this.ed.layout?.all ?? []).map((n) => familyList(n.style.fontFamily)[0]).filter(Boolean))];
+		const used = [...new Set((this.ed.layout?.all ?? []).flatMap((n) => familyList(n.style.fontFamily).slice(0, 1)))];
 		const show = (fonts: FontList | null) => {
 			list.empty();
 			rows = [];
@@ -347,7 +356,7 @@ export class FormatPanel {
 				group(tr.fontsAll, all);
 				const at = rows.map((r) => r.value ?? "").lastIndexOf(current);
 				setActive(at);
-				if (at > 0) rows[at].el.scrollIntoView({ block: "center" });
+				if (at > 0) rows[at]?.el.scrollIntoView({ block: "center" });
 				return;
 			}
 			const found = searchFonts(all, query);
@@ -370,7 +379,8 @@ export class FormatPanel {
 			if (e.key === "ArrowDown" || e.key === "ArrowUp") setActive(active + (e.key === "ArrowDown" ? 1 : -1));
 			else if (e.key === "PageDown" || e.key === "PageUp") setActive(active + (e.key === "PageDown" ? 8 : -8));
 			else if (e.key === "Enter") {
-				if (rows[active]) pick(rows[active].value);
+				const row = rows[active];
+				if (row) pick(row.value);
 			} else return;
 			e.preventDefault();
 		});
@@ -452,13 +462,8 @@ export class FormatPanel {
 			st,
 			STRUCTURES.map((x) => [x.cls, structureName(x.key, x.en)]),
 			STRUCTURES.some((x) => x.cls === root.structureClass) ? (root.structureClass as string) : "",
-			(v) => {
-				ed.sel.add(root.id);
-				ed.setStructure(v);
-				ed.sel.clear();
-				ed.paint();
-				this.refresh();
-			},
+			// nothing is selected here: this is the structure of the whole map
+			(v) => ed.setStructure(v),
 		);
 
 		const sh = this.section(t().sheetName, "file");
@@ -522,14 +527,16 @@ export class FormatPanel {
 
 		// shape: outline, fill, border colour + thickness
 		const shape = this.section(tr.shape, "shapes");
-		const shapeOpts: [string, string][] = (["roundedRect", "rect", "capsule", "ellipse", "diamond", "hexagon", "parallelogram", "underline", "none"] as ShapeKind[]).map((k) => [k, tr.shapes[k]]);
+		const shapeOpts: [string, string][] = (["roundedRect", "rect", "capsule", "ellipse", "diamond", "hexagon", "parallelogram", "underline", "none"] as ShapeKind[]).map((k) => [k, tr.shapes[k] ?? k]);
 		this.select(this.row(shape, tr.shape), shapeOpts, n.style.shape, (v) => ed.setStyleProp("shape-class", shapeToXMind(v as ShapeKind)));
 		this.color(this.row(shape, tr.fill), n.style.shape === "underline" ? "none" : n.fill, (v) => ed.setStyleProp("svg:fill", v), true, has("svg:fill"));
 		const br = this.row(shape, tr.border);
 		br.addClass("is-pair");
 		this.color(br, n.style.borderWidth > 0 ? n.border : "none", (v) => {
-			if (v && v !== "none" && !(n.style.borderWidth > 0)) ed.setStyleProp("border-line-width", "2pt");
-			ed.setStyleProp("border-line-color", v);
+			// a colour alone would not show
+			const change: Record<string, string | null> = { "border-line-color": v };
+			if (v && v !== "none" && !(n.style.borderWidth > 0)) change["border-line-width"] = "2pt";
+			ed.setStyleProps(change);
 		}, true, has("border-line-color"));
 		this.select(
 			br,
@@ -584,7 +591,7 @@ export class FormatPanel {
 
 		// branch line
 		const line = this.section(tr.line, "spline");
-		const lineOpts: [string, string][] = (["curve", "straight", "elbow", "roundedElbow"] as LineKind[]).map((k) => [k, tr.lines[k]]);
+		const lineOpts: [string, string][] = (["curve", "straight", "elbow", "roundedElbow"] as LineKind[]).map((k) => [k, tr.lines[k] ?? k]);
 		this.select(this.row(line, tr.styleLabel), lineOpts, n.style.lineClass, (v) => ed.setStyleProp("line-class", lineToXMind(v as LineKind)));
 		const lr = this.row(line, tr.colorLabel);
 		lr.addClass("is-pair");
@@ -622,20 +629,23 @@ export class FormatPanel {
 			e.stopPropagation();
 			markdownShortcuts(ta, e);
 		});
-		ta.addEventListener("change", () => {
-			if (ta.value === noteMarkdown(topic)) return;
+		this.commitNote = () => {
+			const now = ed.index().topic(id);
+			if (!now || ta.value === noteMarkdown(now)) return;
 			ed.mutate(() => {
 				const t0 = ed.index().topic(id);
 				if (t0) setNoteMarkdown(t0, ta.value);
 			}, { refreshPanel: false });
-		});
+		};
+		ta.addEventListener("change", this.commitNote);
 		const nr = note.createDiv({ cls: "xs-btn-row" });
 		this.button(nr, tr.noteOpenEditor, () => void ed.editNoteFor(id));
 		note.createDiv({ cls: "xs-panel-hint", text: tr.noteMarkdownHint });
 
 		const labels = this.section(tr.labels, "tag");
 		const li = labels.createEl("input", { type: "text", cls: "xs-input", placeholder: tr.labelsHint, value: (topic.labels ?? []).join(", ") });
-		li.addEventListener("change", () => ed.setLabels([...ed.sel], li.value));
+		const labelled = [...ed.sel];
+		li.addEventListener("change", () => ed.setLabels(labelled, li.value));
 
 		const link = this.section(bare(tr.hyperlink), "link");
 		const lk = link.createEl("input", { type: "text", cls: "xs-input", placeholder: tr.linkHint, value: topic.href ?? "" });
@@ -769,7 +779,7 @@ function usesNativeNames(): boolean {
 }
 
 function fontEntry(family: string): FontEntry {
-	return fontEntries([family], usesNativeNames())[0];
+	return fontEntries([family], usesNativeNames())[0] ?? { family, label: family, alias: null };
 }
 
 /** Widths to choose from, including the current one when a theme or XMind uses another value. */

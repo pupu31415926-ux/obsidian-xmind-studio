@@ -1,6 +1,5 @@
 import { Menu, setIcon } from "obsidian";
-import type { XSheet } from "../model/types";
-import { newId, peekChildren, walk } from "../model/tree";
+import { cloneSheet, peekChildren } from "../model/tree";
 import { createSheet } from "../model/xmind-io";
 import { t } from "../i18n";
 import { confirmAction, promptText } from "./modals";
@@ -33,28 +32,20 @@ export function addSheet(ed: MindMapEditor): void {
 
 export async function renameSheet(ed: MindMapEditor, i: number): Promise<void> {
 	const s = ed.wb.sheets[i];
+	if (!s) return;
 	const v = await promptText(ed.host.app, t().sheetName, s.title);
-	if (!v || v === s.title) return;
-	ed.mutate(() => (ed.wb.sheets[i].title = v), { sheets: true });
+	// the sheets may have changed while the dialog was open
+	const now = ed.wb.sheets.find((x) => x.id === s.id);
+	if (!v || !now || v === now.title) return;
+	ed.mutate(() => (now.title = v), { sheets: true });
 }
 
 export function duplicateSheet(ed: MindMapEditor, i: number): void {
 	ed.mutate(
 		() => {
-			const copy = JSON.parse(JSON.stringify(ed.wb.sheets[i])) as XSheet;
-			copy.id = newId();
-			const idMap = new Map<string, string>();
-			walk(copy.rootTopic, (x) => {
-				const nid = newId();
-				idMap.set(x.id, nid);
-				x.id = nid;
-			});
-			walk(copy.rootTopic, (x) => x.summaries?.forEach((s) => (s.topicId = idMap.get(s.topicId) ?? s.topicId)));
-			copy.relationships?.forEach((r) => {
-				r.id = newId();
-				r.end1Id = idMap.get(r.end1Id) ?? r.end1Id;
-				r.end2Id = idMap.get(r.end2Id) ?? r.end2Id;
-			});
+			const sheet = ed.wb.sheets[i];
+			if (!sheet) return;
+			const copy = cloneSheet(sheet);
 			copy.title = `${copy.title} (2)`;
 			ed.wb.sheets.splice(i + 1, 0, copy);
 			ed.sheetIdx = i + 1;
@@ -64,8 +55,11 @@ export function duplicateSheet(ed: MindMapEditor, i: number): void {
 }
 
 export async function deleteSheet(ed: MindMapEditor, i: number): Promise<void> {
-	if (ed.wb.sheets.length <= 1) return;
+	const id = ed.wb.sheets[i]?.id;
+	if (!id || ed.wb.sheets.length <= 1) return;
 	if (!(await confirmAction(ed.host.app, t().confirmDeleteSheet))) return;
+	i = ed.wb.sheets.findIndex((s) => s.id === id);
+	if (i < 0 || ed.wb.sheets.length <= 1) return;
 	ed.mutate(
 		() => {
 			ed.wb.sheets.splice(i, 1);
@@ -90,7 +84,12 @@ export function startTabDrag(ed: MindMapEditor, e: PointerEvent, tab: HTMLElemen
 	const tabs = Array.from(bar.querySelectorAll<HTMLElement>(".xs-sheet-tab"));
 	const rects = tabs.map((t0) => t0.getBoundingClientRect());
 	const me = rects[from];
-	const gap = from + 1 < rects.length ? rects[from + 1].left - me.right : from > 0 ? me.left - rects[from - 1].right : 3;
+	const first = rects[0];
+	const last = rects[rects.length - 1];
+	if (!me || !first || !last) return;
+	const next = rects[from + 1];
+	const prev = rects[from - 1];
+	const gap = next ? next.left - me.right : prev ? me.left - prev.right : 3;
 	const shiftW = me.width + gap;
 	const sx = e.clientX;
 	let to = from;
@@ -106,16 +105,16 @@ export function startTabDrag(ed: MindMapEditor, e: PointerEvent, tab: HTMLElemen
 			tab.addClass("is-dragging");
 		}
 		// keep the dragged tab inside the bar
-		const minDx = rects[0].left - me.left;
-		const maxDx = rects[rects.length - 1].right - me.right;
+		const minDx = first.left - me.left;
+		const maxDx = last.right - me.right;
 		const cdx = Math.max(minDx, Math.min(maxDx, dx));
 		tab.setCssProps({ transform: `translateX(${cdx}px)` });
 		// the leading edge of the dragged tab decides: past a neighbour's middle swaps with it
 		const right = me.right + cdx;
 		const left = me.left + cdx;
 		to = from;
-		for (let j = 0; j < rects.length; j++) {
-			const mid = rects[j].left + rects[j].width / 2;
+		for (const [j, r] of rects.entries()) {
+			const mid = r.left + r.width / 2;
 			if (j > from && right > mid) to = j;
 			if (j < from && left < mid && to === from) to = j;
 		}
@@ -148,8 +147,9 @@ export function moveSheetTo(ed: MindMapEditor, from: number, to: number): void {
 	if (from === to || from < 0 || to < 0 || from >= ed.wb.sheets.length || to >= ed.wb.sheets.length) return;
 	ed.mutate(
 		() => {
-			const current = ed.wb.sheets[ed.sheetIdx];
+			const current = ed.sheet;
 			const [s] = ed.wb.sheets.splice(from, 1);
+			if (!s) return;
 			ed.wb.sheets.splice(to, 0, s);
 			ed.sheetIdx = ed.wb.sheets.indexOf(current);
 		},

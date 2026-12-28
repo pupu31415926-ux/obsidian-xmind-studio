@@ -31,11 +31,6 @@ export const MARKER_GROUPS: MarkerGroup[] = [
 	{ id: "arrow", name: { en: "Arrow", zh: "箭头" }, markers: ["arrow-up", "arrow-down", "arrow-left", "arrow-right", "arrow-refresh"] },
 ];
 
-export function markerGroupOf(markerId: string): string {
-	const i = markerId.indexOf("-");
-	return i > 0 ? markerId.slice(0, i) : markerId;
-}
-
 const PALETTE: Record<string, string> = {
 	red: "#E5484D",
 	orange: "#F76B15",
@@ -64,11 +59,11 @@ const TASK_FRACTION: Record<string, number> = {
 export function drawMarker(parent: Element, id: string, x: number, y: number, s: number): SVGGElement {
 	const g = svgEl("g", { transform: `translate(${x},${y}) scale(${s / 20})`, class: "xs-marker" }, parent);
 	svgEl("title", {}, g).textContent = id;
-	const group = markerGroupOf(id);
-	const color = PALETTE[id.split("-")[1]] ?? "#6F6F6F";
+	const [group = "", kind = ""] = id.split("-");
+	const color = PALETTE[kind] ?? "#6F6F6F";
 
 	if (group === "priority") {
-		const n = parseInt(id.split("-")[1], 10) || 1;
+		const n = parseInt(kind, 10) || 1;
 		svgEl("circle", { cx: 10, cy: 10, r: 9.5, fill: PRIORITY[(n - 1) % PRIORITY.length] }, g);
 		const t = svgEl("text", { x: 10, y: 14.2, "text-anchor": "middle", "font-size": 12, "font-weight": "bold", fill: "#fff", "font-family": "Arial, sans-serif" }, g);
 		t.textContent = String(n);
@@ -96,8 +91,7 @@ export function drawMarker(parent: Element, id: string, x: number, y: number, s:
 	} else if (group === "smiley") {
 		svgEl("circle", { cx: 10, cy: 10, r: 9.2, fill: "#FFC53D" }, g);
 		const eye = { fill: "#5A3E00" };
-		const mood = id.split("-")[1];
-		if (mood === "laugh") {
+		if (kind === "laugh") {
 			svgEl("path", { d: "M5.2 7.6 Q6.8 5.6 8.4 7.6 M11.6 7.6 Q13.2 5.6 14.8 7.6", fill: "none", stroke: "#5A3E00", "stroke-width": 1.4, "stroke-linecap": "round" }, g);
 		} else {
 			svgEl("circle", { cx: 6.8, cy: 7.6, r: 1.3, ...eye }, g);
@@ -111,13 +105,12 @@ export function drawMarker(parent: Element, id: string, x: number, y: number, s:
 			cry: "M6 15 Q10 11.5 14 15",
 			angry: "M6 15 Q10 12 14 15",
 		};
-		if (mood === "surprise") svgEl("circle", { cx: 10, cy: 13.4, r: 2.3, fill: "#5A3E00" }, g);
+		if (kind === "surprise") svgEl("circle", { cx: 10, cy: 13.4, r: 2.3, fill: "#5A3E00" }, g);
 		else
-			svgEl("path", { d: mouths[mood] ?? mouths.smile, fill: mood === "laugh" ? "#5A3E00" : "none", stroke: "#5A3E00", "stroke-width": 1.5, "stroke-linecap": "round" }, g);
-		if (mood === "angry") svgEl("path", { d: "M4.8 4.8 L8.4 6.4 M15.2 4.8 L11.6 6.4", fill: "none", stroke: "#5A3E00", "stroke-width": 1.4, "stroke-linecap": "round" }, g);
-		if (mood === "cry") svgEl("path", { d: "M5.6 9.5 Q4.6 12 5.6 13 Q6.6 12 5.6 9.5 Z", fill: "#3E9BFF" }, g);
+			svgEl("path", { d: mouths[kind] ?? mouths.smile, fill: kind === "laugh" ? "#5A3E00" : "none", stroke: "#5A3E00", "stroke-width": 1.5, "stroke-linecap": "round" }, g);
+		if (kind === "angry") svgEl("path", { d: "M4.8 4.8 L8.4 6.4 M15.2 4.8 L11.6 6.4", fill: "none", stroke: "#5A3E00", "stroke-width": 1.4, "stroke-linecap": "round" }, g);
+		if (kind === "cry") svgEl("path", { d: "M5.6 9.5 Q4.6 12 5.6 13 Q6.6 12 5.6 9.5 Z", fill: "#3E9BFF" }, g);
 	} else if (group === "symbol") {
-		const kind = id.split("-")[1];
 		const bg: Record<string, string> = { plus: "#30A46C", minus: "#E5484D", question: "#3E63DD", exclam: "#F76B15", info: "#0090FF", right: "#30A46C", wrong: "#E5484D" };
 		svgEl("circle", { cx: 10, cy: 10, r: 9.5, fill: bg[kind] ?? "#6F6F6F" }, g);
 		const stroke = { fill: "none", stroke: "#fff", "stroke-width": 2.4, "stroke-linecap": "round", "stroke-linejoin": "round" };
@@ -134,7 +127,6 @@ export function drawMarker(parent: Element, id: string, x: number, y: number, s:
 			t.textContent = ch;
 		}
 	} else if (group === "arrow") {
-		const kind = id.split("-")[1];
 		svgEl("circle", { cx: 10, cy: 10, r: 9.5, fill: "#3E63DD" }, g);
 		const stroke = { fill: "none", stroke: "#fff", "stroke-width": 2.2, "stroke-linecap": "round", "stroke-linejoin": "round" };
 		const d: Record<string, string> = {

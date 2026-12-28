@@ -2,7 +2,6 @@ import { setIcon } from "obsidian";
 import { walk } from "../model/tree";
 import { notePlain } from "../model/notes";
 import { t } from "../i18n";
-import { cssEscape } from "./util";
 import type { XTopic } from "../model/types";
 import type { MindMapEditor } from "./editor";
 
@@ -22,6 +21,8 @@ export class SearchBar {
 	private matches: string[] = [];
 	private current = -1;
 	private query = "";
+	/** Elements that are highlighted. */
+	private marked: Element[] = [];
 
 	constructor(private ed: MindMapEditor) {
 		this.el = ed.canvas.createDiv({ cls: "xs-search is-hidden" });
@@ -88,7 +89,8 @@ export class SearchBar {
 		const keep = prev ? this.matches.indexOf(prev) : -1;
 		this.current = keep >= 0 ? keep : this.matches.length ? 0 : -1;
 		this.renderCount();
-		if (jump && this.current >= 0) this.reveal(this.matches[this.current]);
+		const at = this.matches[this.current];
+		if (jump && at !== undefined) this.reveal(at);
 		else this.decorate();
 	}
 
@@ -102,7 +104,8 @@ export class SearchBar {
 		if (!this.matches.length) return;
 		this.current = (this.current + delta + this.matches.length) % this.matches.length;
 		this.renderCount();
-		this.reveal(this.matches[this.current]);
+		const at = this.matches[this.current];
+		if (at !== undefined) this.reveal(at);
 	}
 
 	private renderCount(): void {
@@ -117,14 +120,15 @@ export class SearchBar {
 
 	/** Marks matching topics on the map. */
 	decorate(): void {
-		const content = this.ed.content;
-		content.querySelectorAll(".xs-topic.is-search-match").forEach((el) => el.removeClass("is-search-match", "is-search-current"));
+		for (const el of this.marked) el.removeClass("is-search-match", "is-search-current");
+		this.marked = [];
 		if (!this.active) return;
 		this.matches.forEach((id, i) => {
-			const el = content.querySelector(`.xs-topic[data-id="${cssEscape(id)}"]`);
+			const el = this.ed.topicEl(id);
 			if (!el) return;
 			el.addClass("is-search-match");
 			if (i === this.current) el.addClass("is-search-current");
+			this.marked.push(el);
 		});
 	}
 }

@@ -1763,6 +1763,10 @@
 	color: var(--text-faint);
 }
 
+.xs-outline-meta:empty {
+	display: none;
+}
+
 .xs-outline-meta svg {
 	width: 13px;
 	height: 13px;

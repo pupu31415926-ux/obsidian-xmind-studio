@@ -2,7 +2,8 @@ import type { XRelationship, XSheet } from "../model/types";
 import { svgEl, fmt } from "./svg";
 import { notePlain } from "../model/notes";
 import { drawMarker } from "./markers";
-import { mix, luminance } from "./themes";
+import { mix, luminance, type TopicStyle } from "./themes";
+import { measure } from "./measure";
 import type { Box, LNode, MapLayout } from "./layout";
 
 /**
@@ -47,6 +48,9 @@ export interface Pt {
 }
 
 export interface RelGeometry {
+	/** Centres of the two ends; the control points are stored relative to them. */
+	from: Pt;
+	to: Pt;
 	p1: Pt;
 	p2: Pt;
 	c1: Pt;
@@ -58,58 +62,88 @@ export function translated<K extends keyof SVGElementTagNameMap>(tag: K, key: st
 	return svgEl(tag, { ...attrs, "data-key": key, "data-tx": fmt(x), "data-ty": fmt(y), transform: `translate(${fmt(x)},${fmt(y)})` }, parent);
 }
 
-/** Renders a whole sheet layout into the given <g>. */
-export function renderLayout(layout: MapLayout, sheet: XSheet, g: SVGGElement, opts: RenderOptions): void {
-	const names = ["boundaries", "lines", "summaries", "topics", "relationships"].map((l) => `xs-layer-${l}`);
-	const kept = Array.from(g.children) as SVGGElement[];
-	const reuse = !!opts.reuse && kept.length === names.length && kept.every((el, i) => el.getAttribute("class") === names[i]);
-	if (!reuse) g.replaceChildren();
-	const [lBoundaries, lLines, lSummaries, lTopics, lRels] = reuse ? kept : names.map((c) => svgEl("g", { class: c }, g));
-	for (const l of [lBoundaries, lSummaries, lRels]) l.replaceChildren();
-
-	// keys look like "t:<topic id>" or "br:<topic id>:right"
-	const known = (key: string) => layout.nodes.has(key.slice(key.indexOf(":") + 1).replace(/:(?:right|left)$/, ""));
-	const lines = new KeyedLayer(lLines, !!opts.reuse, known);
-	const topics = new KeyedLayer(lTopics, !!opts.reuse, known);
-	for (const n of layout.all) {
-		drawConnectors(n, layout, lines);
-		drawBoundaries(n, layout, lBoundaries, opts);
-		drawSummaries(n, lSummaries, opts);
-	}
-	for (const n of layout.all) drawTopic(n, layout, topics, opts);
-	lines.finish();
-	topics.finish();
-	for (const rel of sheet.relationships ?? []) drawRelationship(rel, layout, lRels, opts);
+/** What was drawn into a <g>, so the next drawing can keep what is still right and find topics without searching. */
+interface Drawing {
+	/** From back to front. */
+	layers: Record<"boundaries" | "lines" | "summaries" | "topics" | "relationships", SVGGElement>;
+	topics: Map<string, Drawn>;
+	lines: Map<string, Drawn>;
 }
 
-/** What an element was drawn from; an element is redrawn when this changes. */
-const signatures = new WeakMap<Element, string>();
+interface Drawn {
+	el: SVGElement;
+	/** The topic it belongs to. */
+	id: string;
+	/** What it was drawn from; it is redrawn when this changes. */
+	sig: string;
+	/** Where it is: the position of a topic, the path of a line. */
+	at: string;
+}
+
+const drawings = new WeakMap<SVGGElement, Drawing>();
+
+/** The element of a topic in a <g> drawn by renderLayout. */
+export function topicElement(g: SVGGElement, id: string): SVGElement | null {
+	return drawings.get(g)?.topics.get(id)?.el ?? null;
+}
+
+/** Renders a whole sheet layout into the given <g>. */
+export function renderLayout(layout: MapLayout, sheet: XSheet, g: SVGGElement, opts: RenderOptions): void {
+	let d = opts.reuse ? drawings.get(g) : undefined;
+	// somebody emptied the group since
+	if (d && d.layers.topics.parentNode !== g) d = undefined;
+	if (!d) {
+		g.replaceChildren();
+		const layer = (name: string) => svgEl("g", { class: `xs-layer-${name}` }, g);
+		d = {
+			layers: { boundaries: layer("boundaries"), lines: layer("lines"), summaries: layer("summaries"), topics: layer("topics"), relationships: layer("relationships") },
+			topics: new Map(),
+			lines: new Map(),
+		};
+		drawings.set(g, d);
+	}
+	const { layers } = d;
+	for (const l of [layers.boundaries, layers.summaries, layers.relationships]) l.replaceChildren();
+
+	const lines = new KeyedLayer(layers.lines, d.lines, layout);
+	const topics = new KeyedLayer(layers.topics, d.topics, layout);
+	for (const n of layout.all) {
+		drawConnectors(n, layout, lines);
+		drawBoundaries(n, layout, layers.boundaries, opts);
+		drawSummaries(n, layers.summaries, opts);
+	}
+	for (const n of layout.all) drawTopic(n, layout, topics, opts);
+	d.lines = lines.finish();
+	d.topics = topics.finish();
+	for (const rel of sheet.relationships ?? []) drawRelationship(rel, layout, layers.relationships, opts);
+}
 
 /** Updates the children of a layer in document order and leaves everything that is already right alone. */
 class KeyedLayer {
-	private old = new Map<string, SVGElement>();
+	private now = new Map<string, Drawn>();
 	private cursor: ChildNode | null;
 
-	constructor(private layer: SVGGElement, readonly reuse: boolean, known: (key: string) => boolean) {
-		for (const el of Array.from(layer.children) as SVGElement[]) {
-			const key = el.getAttribute("data-key") ?? "";
-			if (known(key)) this.old.set(key, el);
-			else el.remove();
+	constructor(private layer: SVGGElement, private old: Map<string, Drawn>, layout: MapLayout) {
+		for (const [key, x] of old) {
+			if (layout.nodes.has(x.id)) continue;
+			x.el.remove();
+			old.delete(key);
 		}
 		this.cursor = layer.firstChild;
 	}
 
-	/** The element of the previous render, if it was drawn from the same data. */
-	unchanged(key: string, sig: string): SVGElement | null {
-		const el = this.old.get(key);
-		return el && signatures.get(el) === sig ? el : null;
+	/** What the previous drawing has under this key, if it was drawn from the same data. */
+	unchanged(key: string, sig: string): Drawn | null {
+		const x = this.old.get(key);
+		return x?.sig === sig ? x : null;
 	}
 
 	/** Puts an element next in order; it replaces the one with the same key. */
-	place(key: string, el: SVGElement, sig?: string): void {
-		if (sig !== undefined) signatures.set(el, sig);
-		const prev = this.old.get(key);
+	place(key: string, x: Drawn): void {
+		const { el } = x;
+		const prev = this.old.get(key)?.el;
 		this.old.delete(key);
+		this.now.set(key, x);
 		if (el === this.cursor) {
 			this.cursor = el.nextSibling;
 			return;
@@ -119,24 +153,23 @@ class KeyedLayer {
 		if (prev && prev !== el) prev.remove();
 	}
 
-	/** Removes what was not drawn this time. */
-	finish(): void {
-		for (const el of this.old.values()) el.remove();
+	/** Removes what was not drawn this time and returns what was. */
+	finish(): Map<string, Drawn> {
+		for (const x of this.old.values()) x.el.remove();
+		return this.now;
 	}
 
 	/** A connector: colour and width decide whether it is the same line, its path is updated in place. */
-	path(key: string, attrs: Record<string, string | number | undefined>): void {
-		const { d, ...look } = attrs;
-		const sig = this.reuse ? JSON.stringify(look) : undefined;
-		let el = sig !== undefined ? this.unchanged(key, sig) : null;
-		if (!el) el = svgEl("path", { ...attrs, "data-key": key });
-		else if (el.getAttribute("d") !== d) el.setAttribute("d", String(d));
-		this.place(key, el, sig);
+	path(key: string, id: string, d: string, look: Record<string, string | number | undefined>): void {
+		const sig = Object.values(look).join("|");
+		let x = this.unchanged(key, sig);
+		if (!x) x = { el: svgEl("path", { ...look, d, "data-key": key }), id, sig, at: d };
+		else if (x.at !== d) {
+			x.at = d;
+			x.el.setAttribute("d", d);
+		}
+		this.place(key, x);
 	}
-}
-
-function setIfChanged(el: Element, name: string, value: string): void {
-	if (el.getAttribute(name) !== value) el.setAttribute(name, value);
 }
 
 /* ---------------- topics ---------------- */
@@ -176,31 +209,45 @@ export function topicRadius(n: LNode): number {
 
 /** Everything a topic's drawing depends on, apart from its position. */
 function topicSignature(n: LNode, layout: MapLayout, opts: RenderOptions): string {
-	return JSON.stringify([
-		n.role, n.kind, n.style, n.branchColor, n.fill, n.text, n.border, n.line, n.w, n.h, n.lines, n.font, n.lineHeight,
-		n.textX, n.textY, n.textW, n.markers, n.icons, n.labels, n.image, n.struct, n.dir, n.vsign, n.side,
-		n.collapsed, n.hiddenCount, n.hasChildren, n.parent?.struct, layout.theme.background,
-		opts.interactive, !!opts.toggles, !!opts.collapsedBadges, opts.editingId === n.id,
-		n.icons.length ? [notePlain(n.topic).slice(0, 400), n.topic.href ?? ""] : 0,
-	]);
+	let sig = `${n.role}|${n.kind}|${styleKey(n.style)}|${n.branchColor}|${n.fill}|${n.text}|${n.border}|${n.line}|${n.w}|${n.h}|${n.font}|${n.lineHeight}|${n.textX}|${n.textY}|${n.textW}|${n.struct}|${n.dir}|${n.vsign}|${n.side}|${n.collapsed ? n.hiddenCount : n.hasChildren ? "-" : ""}|${n.parent?.struct ?? ""}|${layout.theme.background}|${opts.editingId === n.id ? "editing" : ""}\n${n.lines.join("\n")}`;
+	if (n.markers.length || n.labels.length || n.image) sig += `\n${JSON.stringify([n.markers, n.labels, n.image])}`;
+	if (n.icons.length) sig += `\n${n.icons.map((i) => `${i.kind}${i.x},${i.y},${i.s}`).join("|")}\n${noteTip(n)}\n${n.topic.href ?? ""}`;
+	return sig;
+}
+
+const styleKeys = new WeakMap<TopicStyle, string>();
+
+/** A style as text. Topics without a style of their own share one object, so this is rarely computed. */
+function styleKey(s: TopicStyle): string {
+	let key = styleKeys.get(s);
+	if (key === undefined) styleKeys.set(s, (key = JSON.stringify(s)));
+	return key;
+}
+
+/** Tooltip of the note icon. */
+function noteTip(n: LNode): string {
+	return notePlain(n.topic).slice(0, 400);
 }
 
 function drawTopic(n: LNode, layout: MapLayout, layer: KeyedLayer, opts: RenderOptions): void {
-	const key = `t:${n.id}`;
-	const sig = opts.reuse ? topicSignature(n, layout, opts) : undefined;
-	if (sig !== undefined) {
-		const old = layer.unchanged(key, sig);
-		if (old) {
-			// unchanged: at most move it
-			setIfChanged(old, "data-tx", fmt(n.x));
-			setIfChanged(old, "data-ty", fmt(n.y));
-			setIfChanged(old, "transform", `translate(${fmt(n.x)},${fmt(n.y)})`);
-			layer.place(key, old);
-			return;
+	const sig = opts.reuse ? topicSignature(n, layout, opts) : "";
+	const x = fmt(n.x);
+	const y = fmt(n.y);
+	const at = `translate(${x},${y})`;
+	const old = opts.reuse ? layer.unchanged(n.id, sig) : null;
+	if (old) {
+		// unchanged: at most move it
+		if (old.at !== at) {
+			old.at = at;
+			old.el.setAttribute("data-tx", x);
+			old.el.setAttribute("data-ty", y);
+			old.el.setAttribute("transform", at);
 		}
+		layer.place(n.id, old);
+		return;
 	}
-	const g = translated("g", key, n.x, n.y, { class: `xs-topic xs-role-${n.role}${opts.editingId === n.id ? " is-editing" : ""}`, "data-id": n.id });
-	layer.place(key, g, sig);
+	const g = svgEl("g", { class: `xs-topic xs-role-${n.role}${opts.editingId === n.id ? " is-editing" : ""}`, "data-id": n.id, "data-key": `t:${n.id}`, "data-tx": x, "data-ty": y, transform: at });
+	layer.place(n.id, { el: g, id: n.id, sig, at });
 	const s = n.style;
 	if (opts.interactive) {
 		svgEl("rect", { x: -4, y: -4, width: fmt(n.w + 8), height: fmt(n.h + 8), rx: fmt(topicRadius(n)), class: "xs-hover-ring" }, g);
@@ -236,7 +283,7 @@ function drawTopic(n: LNode, layout: MapLayout, layer: KeyedLayer, opts: RenderO
 		// unreadable at this size: a bar per line gives the same impression and is far cheaper
 		n.lines.forEach((line, i) => {
 			if (!line) return;
-			const lw = measureLine(n, line);
+			const lw = n.lineWidths[i] ?? 0;
 			const tx = s.textAlign === "left" ? n.textX : s.textAlign === "right" ? n.textX + n.textW - lw : n.textX + (n.textW - lw) / 2;
 			svgEl("rect", { x: fmt(tx), y: fmt(n.textY + i * n.lineHeight + n.lineHeight * 0.28), width: fmt(lw), height: fmt(s.fontSize * 0.55), fill: n.text, opacity: 0.4 }, g);
 		});
@@ -256,7 +303,7 @@ function drawTopic(n: LNode, layout: MapLayout, layer: KeyedLayer, opts: RenderO
 		);
 		const lh = n.lineHeight;
 		n.lines.forEach((line, i) => {
-			const lw = measureLine(n, line);
+			const lw = n.lineWidths[i] ?? 0;
 			const tx = s.textAlign === "left" ? n.textX : s.textAlign === "right" ? n.textX + n.textW - lw : n.textX + (n.textW - lw) / 2;
 			const t = svgEl("tspan", { x: fmt(tx), y: fmt(n.textY + i * lh + (lh - s.fontSize) / 2 + s.fontSize * 0.84) }, text);
 			t.textContent = line || "​";
@@ -275,7 +322,7 @@ function drawTopic(n: LNode, layout: MapLayout, layer: KeyedLayer, opts: RenderO
 			svgEl("path", { d: "M8.6 11.4l2.8-2.8 M7.4 9.4l-1.7 1.7a2.7 2.7 0 0 0 3.8 3.8l1.7-1.7 M12.6 10.6l1.7-1.7a2.7 2.7 0 0 0-3.8-3.8l-1.7 1.7", ...attrs }, ig);
 		}
 		const title = svgEl("title", {}, ig);
-		title.textContent = ic.kind === "note" ? notePlain(n.topic).slice(0, 400) : n.topic.href ?? "";
+		title.textContent = ic.kind === "note" ? noteTip(n) : n.topic.href ?? "";
 	}
 
 	const dark = luminance(layout.theme.background) < 0.3;
@@ -288,36 +335,6 @@ function drawTopic(n: LNode, layout: MapLayout, layer: KeyedLayer, opts: RenderO
 	}
 
 	if (n.hasChildren && n.kind !== "root" && (opts.interactive || opts.toggles || (opts.collapsedBadges && n.collapsed))) drawToggle(n, layout, g, opts.interactive || !!opts.toggles);
-}
-
-const lineWidthCache = new Map<string, number>();
-let lineCtx: CanvasRenderingContext2D | null = null;
-function measureLine(n: LNode, line: string): number {
-	const key = n.font + "\u0000" + line;
-	let w = lineWidthCache.get(key);
-	if (w === undefined) {
-		const lc = textCtx();
-		lc.font = n.font;
-		w = lc.measureText(line).width;
-		if (lineWidthCache.size > 5000) lineWidthCache.clear();
-		lineWidthCache.set(key, w);
-	}
-	return w;
-}
-
-function textCtx(): CanvasRenderingContext2D {
-	if (!lineCtx) {
-		const c = createEl("canvas").getContext("2d");
-		if (!c) throw new Error("Canvas 2D is not available");
-		lineCtx = c;
-	}
-	return lineCtx;
-}
-
-function textWidth(text: string, font: string): number {
-	const lc = textCtx();
-	lc.font = font;
-	return lc.measureText(text).width;
 }
 
 function togglePos(n: LNode): Pt {
@@ -366,22 +383,36 @@ function connectorStyle(n: LNode, c: LNode): { color: string; width: number; das
 	return { color, width: n.style.lineWidth, dash };
 }
 
+/** The tip of a speech bubble, between a callout and its topic. */
+function drawCalloutTip(n: LNode, c: LNode, layout: MapLayout, layer: KeyedLayer): void {
+	const up = c.y < n.y;
+	const x = c.x + c.w / 2;
+	const y = up ? c.y + c.h : c.y;
+	const tip = up ? Math.max(y + 4, n.y - 1) : Math.min(y - 4, n.y + n.h + 1);
+	const filled = c.fill !== "none" && !["underline", "none"].includes(c.style.shape);
+	const half = 6;
+	// a little into the bubble, so no line shows between the two
+	const base = up ? y - 1 : y + 1;
+	layer.path(`co:${c.id}`, c.id, `M${fmt(x - half)},${fmt(base)} L${fmt(x)},${fmt(tip)} L${fmt(x + half)},${fmt(base)} Z`, { fill: filled ? c.fill : mix(c.branchColor, layout.theme.background, 0.4), class: "xs-callout-tip" });
+}
+
 function drawConnectors(n: LNode, layout: MapLayout, layer: KeyedLayer): void {
-	if (!n.children.length) return;
+	for (const c of n.callouts) drawCalloutTip(n, c, layout, layer);
+	const last = n.children[n.children.length - 1];
+	if (!last) return;
 	const lc = n.style.lineClass;
 	if (n.struct === "timeline") {
-		const last = n.children[n.children.length - 1];
 		const y = n.y + n.h / 2;
 		const x2 = last.x + last.w + 26;
-		const color = mix(layout.theme.branchColors[0], layout.theme.background, 0.15);
-		layer.path(`tl:${n.id}`, { d: `M${fmt(n.x + n.w)},${fmt(y)} L${fmt(x2)},${fmt(y)}`, stroke: color, "stroke-width": Math.max(3, n.style.lineWidth + 1), fill: "none", "stroke-linecap": "round" });
-		layer.path(`tla:${n.id}`, { d: `M${fmt(x2 - 2)},${fmt(y - 7)} L${fmt(x2 + 10)},${fmt(y)} L${fmt(x2 - 2)},${fmt(y + 7)} Z`, fill: color });
+		const color = mix(n.branchColor, layout.theme.background, 0.15);
+		layer.path(`tl:${n.id}`, n.id, `M${fmt(n.x + n.w)},${fmt(y)} L${fmt(x2)},${fmt(y)}`, { stroke: color, "stroke-width": Math.max(3, n.style.lineWidth + 1), fill: "none", "stroke-linecap": "round" });
+		layer.path(`tla:${n.id}`, n.id, `M${fmt(x2 - 2)},${fmt(y - 7)} L${fmt(x2 + 10)},${fmt(y)} L${fmt(x2 - 2)},${fmt(y + 7)} Z`, { fill: color });
 		return;
 	}
 	if (n.struct === "brace") {
 		for (const side of ["right", "left"] as const) {
 			const kids = n.children.filter((c) => c.side === side);
-			if (!kids.length) continue;
+			if (!kids[0]) continue;
 			const st = connectorStyle(n, kids[0]);
 			const y1 = Math.min(...kids.map((k) => k.y + k.h / 2));
 			const y2 = Math.max(...kids.map((k) => k.y + k.h / 2));
@@ -391,7 +422,7 @@ function drawConnectors(n: LNode, layout: MapLayout, layer: KeyedLayer): void {
 			const tipX = xEdge + (side === "right" ? 8 : -8);
 			const armX = xKids + (side === "right" ? -8 : 8);
 			const d = bracePath(tipX, armX, Math.min(y1, tipY - 1), Math.max(y2, tipY + 1), tipY, false);
-			layer.path(`br:${n.id}:${side}`, { d, stroke: st.color, "stroke-width": st.width, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" });
+			layer.path(`br:${n.id}:${side}`, n.id, d, { stroke: st.color, "stroke-width": st.width, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round" });
 		}
 		return;
 	}
@@ -399,7 +430,7 @@ function drawConnectors(n: LNode, layout: MapLayout, layer: KeyedLayer): void {
 	for (const c of n.children) {
 		const st = connectorStyle(n, c);
 		let d = "";
-		const attrs: Record<string, string | number | undefined> = { stroke: st.color, "stroke-width": st.width, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round", "stroke-dasharray": st.dash, class: "xs-line" };
+		const look = { stroke: st.color, "stroke-width": st.width, fill: "none", "stroke-linecap": "round", "stroke-linejoin": "round", "stroke-dasharray": st.dash, class: "xs-line" };
 		if (n.struct === "map" || n.struct === "logic") {
 			const right = c.side === "right";
 			const ex = right ? c.x : c.x + c.w;
@@ -413,7 +444,7 @@ function drawConnectors(n: LNode, layout: MapLayout, layer: KeyedLayer): void {
 				d =
 					`M${fmt(sx)},${fmt(sy - w1 / 2)} C${fmt(mx)},${fmt(sy - w1 / 2)} ${fmt(mx)},${fmt(ey - w2 / 2)} ${fmt(ex)},${fmt(ey - w2 / 2)} ` +
 					`L${fmt(ex)},${fmt(ey + w2 / 2)} C${fmt(mx)},${fmt(ey + w2 / 2)} ${fmt(mx)},${fmt(sy + w1 / 2)} ${fmt(sx)},${fmt(sy + w1 / 2)} Z`;
-				layer.path(`c:${c.id}`, { d, fill: st.color, stroke: "none", class: "xs-line" });
+				layer.path(`c:${c.id}`, c.id, d, { fill: st.color, stroke: "none", class: "xs-line" });
 				continue;
 			}
 			const sx = n.kind === "root" ? n.x + n.w / 2 + (right ? n.w / 2 - 2 : -n.w / 2 + 2) : right ? n.x + n.w : n.x;
@@ -438,8 +469,7 @@ function drawConnectors(n: LNode, layout: MapLayout, layer: KeyedLayer): void {
 			const dirX = ex > sx ? 1 : -1;
 			d = r ? `M${fmt(sx)},${fmt(sy)} L${fmt(sx)},${fmt(ey - dirY * r)} Q${fmt(sx)},${fmt(ey)} ${fmt(sx + dirX * r)},${fmt(ey)} L${fmt(ex)},${fmt(ey)}` : `M${fmt(sx)},${fmt(sy)} L${fmt(sx)},${fmt(ey)} L${fmt(ex)},${fmt(ey)}`;
 		}
-		attrs.d = d;
-		layer.path(`c:${c.id}`, attrs);
+		layer.path(`c:${c.id}`, c.id, d, look);
 	}
 }
 
@@ -538,7 +568,7 @@ function drawBoundaries(n: LNode, layout: MapLayout, parent: SVGGElement, opts: 
 		if (opts.interactive) svgEl("path", { d, fill: "none", stroke: "transparent", "stroke-width": 12, class: "xs-hit xs-boundary-hit" }, g);
 		if (b.data.title) {
 			const fs = 12;
-			const tw = Math.min(textWidth(b.data.title, `600 ${fs}px sans-serif`) + 16, w);
+			const tw = Math.min(measure(b.data.title, `600 ${fs}px sans-serif`) + 16, w);
 			const tg = translated("g", `bt:${b.data.id}`, x, y, { class: "xs-boundary-title" }, g);
 			svgEl("rect", { x: 0, y: 0, width: fmt(tw), height: 20, rx: 8, fill: stroke, class: "xs-boundary-title-bg" }, tg);
 			const t = svgEl("text", { x: 8, y: 14, "font-size": fs, "font-weight": 600, fill: th.titleColor }, tg);
@@ -549,11 +579,22 @@ function drawBoundaries(n: LNode, layout: MapLayout, parent: SVGGElement, opts: 
 
 /* ---------------- relationships ---------------- */
 
-function center(n: LNode): Pt {
+interface Area extends Pt {
+	w: number;
+	h: number;
+}
+
+/** What a relationship ends at: a topic or a boundary. Null when it is hidden or unknown. */
+function relEnd(id: string, layout: MapLayout): Area | null {
+	const b = layout.boundaries.get(id);
+	return layout.nodes.get(id) ?? (b ? { x: b.x0, y: b.y0, w: b.x1 - b.x0, h: b.y1 - b.y0 } : null);
+}
+
+function center(n: Area): Pt {
 	return { x: n.x + n.w / 2, y: n.y + n.h / 2 };
 }
 
-function clipToBox(n: LNode, from: Pt, toward: Pt): Pt {
+function clipToBox(n: Area, from: Pt, toward: Pt): Pt {
 	const c = from;
 	const dx = toward.x - c.x;
 	const dy = toward.y - c.y;
@@ -567,8 +608,8 @@ function clipToBox(n: LNode, from: Pt, toward: Pt): Pt {
 }
 
 export function relGeometry(rel: XRelationship, layout: MapLayout): RelGeometry | null {
-	const a = layout.nodes.get(rel.end1Id);
-	const b = layout.nodes.get(rel.end2Id);
+	const a = relEnd(rel.end1Id, layout);
+	const b = relEnd(rel.end2Id, layout);
 	if (!a || !b) return null;
 	const ca = center(a);
 	const cb = center(b);
@@ -576,7 +617,7 @@ export function relGeometry(rel: XRelationship, layout: MapLayout): RelGeometry 
 	const cp1 = rel.controlPoints?.["1"];
 	let c1: Pt;
 	let c2: Pt;
-	if (cp0 && cp1 && typeof cp0.x === "number" && typeof cp1.x === "number") {
+	if (cp0 && cp1) {
 		c1 = { x: ca.x + cp0.x, y: ca.y + cp0.y };
 		c2 = { x: cb.x + cp1.x, y: cb.y + cp1.y };
 	} else {
@@ -592,7 +633,7 @@ export function relGeometry(rel: XRelationship, layout: MapLayout): RelGeometry 
 	const p1 = clipToBox(a, ca, c1);
 	const p2 = clipToBox(b, cb, c2);
 	const mid = bezierPoint(p1, c1, c2, p2, 0.5);
-	return { p1, p2, c1, c2, mid };
+	return { from: ca, to: cb, p1, p2, c1, c2, mid };
 }
 
 export function bezierPoint(p0: Pt, p1: Pt, p2: Pt, p3: Pt, t: number): Pt {
@@ -627,7 +668,7 @@ function drawRelationship(rel: XRelationship, layout: MapLayout, parent: SVGGEle
 	const title = rel.title ?? "";
 	if (title) {
 		const fs = 12.5;
-		const tw = textWidth(title, `${fs}px sans-serif`) + 12;
+		const tw = measure(title, `${fs}px sans-serif`) + 12;
 		const tg = translated("g", `rt:${rel.id}`, mid.x, mid.y, { class: "xs-rel-title-group" }, g);
 		svgEl("rect", { x: fmt(-tw / 2), y: -10, width: fmt(tw), height: 20, rx: 5, fill: layout.theme.background, opacity: 0.92 }, tg);
 		const t = svgEl("text", { x: 0, y: 4.5, "text-anchor": "middle", "font-size": fs, fill: th.textColor, class: "xs-rel-title" }, tg);

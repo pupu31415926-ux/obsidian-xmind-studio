@@ -1,6 +1,6 @@
 import type { ExportSettings } from "./exporting";
 import { App, Component, FuzzySuggestModal, MarkdownRenderer, Modal, Setting, TFile } from "obsidian";
-import { t, bare } from "../i18n";
+import { t, bare, fmtT } from "../i18n";
 
 export function promptText(app: App, title: string, value: string, placeholder = ""): Promise<string | null> {
 	return new Promise((resolve) => {
@@ -13,7 +13,7 @@ class PromptModal extends Modal {
 	constructor(app: App, private heading: string, private value: string, private placeholder: string, private done: (v: string | null) => void) {
 		super(app);
 	}
-	onOpen(): void {
+	override onOpen(): void {
 		this.titleEl.setText(this.heading);
 		const input = this.contentEl.createEl("input", { type: "text", cls: "xs-modal-input", value: this.value, placeholder: this.placeholder });
 		input.addEventListener("keydown", (e) => {
@@ -39,7 +39,7 @@ class PromptModal extends Modal {
 			input.select();
 		}, 10);
 	}
-	onClose(): void {
+	override onClose(): void {
 		this.contentEl.empty();
 		this.done(this.result);
 	}
@@ -55,11 +55,12 @@ export function confirmAction(app: App, message: string): Promise<boolean> {
 			.addButton((b) =>
 				b
 					.setButtonText(t().delete)
-					.setWarning()
 					.onClick(() => {
 						ok = true;
 						m.close();
-					}),
+					})
+					// the look of a destructive button in every version of Obsidian
+					.buttonEl.addClass("mod-warning"),
 			);
 		m.onClose = () => resolve(ok);
 		m.open();
@@ -91,7 +92,8 @@ export function editNote(app: App, title: string, value: string, sourcePath: str
 		const m = new Modal(app);
 		const comp = new Component();
 		comp.load();
-		let result: string | null = null;
+		// Escape or a click next to the dialog keeps what was written (undo takes it back); only Cancel discards it
+		let keep = true;
 		m.titleEl.setText(`${t().note} · ${title}`);
 		m.modalEl.addClass("xs-note-modal");
 		const tabs = m.contentEl.createDiv({ cls: "xs-note-tabs" });
@@ -118,24 +120,25 @@ export function editNote(app: App, title: string, value: string, sourcePath: str
 			if (markdownShortcuts(ta, e)) return;
 			if (e.key === "Enter" && (e.metaKey || e.ctrlKey)) {
 				e.preventDefault();
-				result = ta.value;
 				m.close();
 			}
 		});
 		new Setting(m.contentEl)
-			.addButton((b) => b.setButtonText(t().cancel).onClick(() => m.close()))
+			.addButton((b) =>
+				b.setButtonText(t().cancel).onClick(() => {
+					keep = false;
+					m.close();
+				}),
+			)
 			.addButton((b) =>
 				b
 					.setButtonText(t().save)
 					.setCta()
-					.onClick(() => {
-						result = ta.value;
-						m.close();
-					}),
+					.onClick(() => m.close()),
 			);
 		m.onClose = () => {
 			comp.unload();
-			resolve(result);
+			resolve(keep ? ta.value : null);
 		};
 		m.open();
 		window.setTimeout(() => ta.focus(), 10);
@@ -158,7 +161,7 @@ export class FilePickModal extends FuzzySuggestModal<TFile> {
 		this.picked = true;
 		this.onPick(item);
 	}
-	onClose(): void {
+	override onClose(): void {
 		super.onClose();
 		// onChooseItem runs after onClose in some versions; defer.
 		window.setTimeout(() => {
@@ -226,7 +229,7 @@ export function chooseConflict(app: App, fileName: string): Promise<"mine" | "th
 		const m = new Modal(app);
 		let result: "mine" | "theirs" | "copy" = "copy";
 		m.titleEl.setText(t().conflictTitle);
-		m.contentEl.createEl("p", { text: t().conflictBody.replace("{file}", fileName) });
+		m.contentEl.createEl("p", { text: fmtT(t().conflictBody, { file: fileName }) });
 		const pick = (r: "mine" | "theirs" | "copy") => {
 			result = r;
 			m.close();
