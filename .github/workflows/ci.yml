@@ -55,4 +55,3 @@ jobs:
           name: test-output
           path: test/out/*.png
           if-no-files-found: ignore
-
